@@ -182,7 +182,6 @@ String create_mqtt_json_sensor(String topic, String ident,
   doc["ident"] = ident;
   doc["temperatura"] = valor_variable;
   doc["date"] = fechayhora;
-  doc["Version"] = versionado;
   doc["index"] = numeroPaquete;
 
   char payload[256];
@@ -219,7 +218,6 @@ String create_mqtt_json_serial(String topic, String ident, String S0, String S1,
   doc["date"] = fechayhora;
   doc["latitud"] = latitud;
   doc["longitud"] = longitud;
-  doc["Version"] = versionado;
   doc["index"] = numeroPaquete;
 
   char payload[512];
@@ -248,7 +246,6 @@ String create_mqtt_json_modbus(String topic, String ident, String fechayhora,
   doc["date"] = fechayhora;
   doc["latitud"] = latitud;
   doc["longitud"] = longitud;
-  doc["Version"] = versionado;
   doc["index"] = numeroPaquete;
 
   char payload[2048];

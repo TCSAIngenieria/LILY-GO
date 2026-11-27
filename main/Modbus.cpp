@@ -280,8 +280,8 @@ String modbus_get_frames_summary() {
 }
 
 // 👇 ahora esta función está definida antes de modbus_loop
-static bool modbus_send_frame(const ModbusFrameCfg& f, uint8_t frameIndex) {
-  if (!mbPort) return false;
+static void modbus_send_frame(const ModbusFrameCfg& f, uint8_t frameIndex) {
+  if (!mbPort) return;
   uint8_t frame[8];
   modbus_build_request(f, frame);
 
@@ -322,35 +322,32 @@ static bool modbus_send_frame(const ModbusFrameCfg& f, uint8_t frameIndex) {
     DVL_PRINTLN("");
     String data = modbus_extract_data(buffer, len, f);
     if (data.length() > 0) {
-      const bool changed = data != modbus_lastData[frameIndex];
       modbus_lastValues[frameIndex] = hexResp;
       modbus_lastData[frameIndex] = data;
       modbus_lastResponseDate[frameIndex] = modbus_response_date(receivedAt);
-      return changed;
+      return;
     } else {
       DVL_PRINTLN("[MODBUS] Respuesta invalida para esta consulta; se conserva la ultima valida.");
     }
   } else {
     DVL_PRINTLN("[MODBUS] Sin respuesta; se conserva la ultima valida.");
   }
-  return false;
 }
 
-uint8_t modbus_loop() {
-  if (!modbus_enabled) return 0;
-  if (!mbPort) return 0;
+void modbus_loop() {
+  if (!modbus_enabled) return;
+  if (!mbPort) return;
 
   unsigned long now = millis();
-  if (now - lastPoll < pollIntervalMs) return 0;
+  if (now - lastPoll < pollIntervalMs) return;
   lastPoll = now;
 
   for (int k = 0; k < MODBUS_MAX_FRAMES; k++) {
     uint8_t i = (pollIndex + k) % MODBUS_MAX_FRAMES;
     if (frames[i].used) {
-      const bool changed = modbus_send_frame(frames[i], i);
+      modbus_send_frame(frames[i], i);
       pollIndex = (i + 1) % MODBUS_MAX_FRAMES;
-      return changed ? i + 1 : 0;
+      return;
     }
   }
-  return 0;
 }

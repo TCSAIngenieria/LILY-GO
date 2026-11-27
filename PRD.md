@@ -89,7 +89,7 @@ El dispositivo cuenta con un diseño de firmware modular habilitable bajo demand
 ### 4.4 Canal de Telemetría Modbus RTU
 *   Implementación de comandos Modbus Master sobre el puerto serial secundario.
 *   Permite configurar hasta **25 consultas** (`idx` 1-25), ejecutadas secuencialmente: una cada 2 segundos como mínimo y 200 ms de espera de respuesta. Cada consulta identifica ID de esclavo, función, dirección inicial y cantidad.
-*   Cada consulta publica también al recibir su primera respuesta válida o cuando cambian sus bytes de datos (datos_hexa) respecto de la última respuesta válida de ese idx. Una respuesta igual actualiza date_respuesta sin disparar otro envío; timeout, trama inválida o excepción no disparan el evento. Se conserva el mismo JSON y topic por idx. La publicación periódica por DVL+STIME y el keep-alive siguen independientes. Si el evento no puede publicarse, se intenta encolar en la flash existente, con su límite de 511 bytes por mensaje y su capacidad finita; los paquetes más antiguos pueden sobrescribirse al llenarse la cola. El evento se procesa antes de la siguiente consulta, sin esperar STIME. `DVL+SENVIO_MODBUS=DIRECTO|COLA` y `DVL+QENVIO_MODBUS` permiten seleccionar y consultar solo el orden de salida Modbus; `DIRECTO` conserva el comportamiento previo y es el valor inicial. `COLA` agrega al historico pendiente tanto eventos como reportes periodicos, sin cambiar la descarga ni otros sensores.
+*   Cada consulta conserva su última respuesta válida en RAM y publica un JSON por `idx` cuando se cumple `DVL+STIME`. Se siguen consultando los esclavos entre publicaciones, pero las respuestas intermedias no se publican. Con MQTT conectado, el reporte periódico se publica directamente; sin conexión, se guarda en la cola flash existente. El keep-alive tiene su intervalo independiente mediante `DVL+SKA`.
 *   Baud compartido de UART2 mediante `DVL+SBAUD`; paridad Modbus persistente mediante `DVL+SPARITY_MODBUS=NONE|EVEN|ODD`, consultable con `DVL+QPARITY_MODBUS`. Cada comando conserva el otro parámetro. Modbus utiliza 8N1, 8E1 u 8O1; serial común utiliza 8N1.
 *   Conserva en RAM la última respuesta válida de cada consulta, sus datos y fecha UTC de recepción. Los fallos de lectura no reemplazan estos valores. Reiniciar, reconfigurar o borrar una consulta limpia su lectura; cambiar baud o paridad limpia las lecturas de todas las consultas. Los paquetes históricos guardados en flash se conservan.
 *   *Exclusión Mutua:* La habilitación de Modbus (`en_modbus=1`) apaga de forma segura el módulo Serial Secundario ordinario para evitar conflictos en la UART2 compartida.
@@ -133,7 +133,6 @@ Todos los reportes periódicos enviados al Broker MQTT (tópico base: `DVL/LILY-
   "date": "2026-06-04 16:04:00",
   "latitud": "-34.6037",
   "longitud": "-58.3816",
-  "Version": "V07.19.11",
   "index": 482
 }
 ```
@@ -152,7 +151,6 @@ Todos los reportes periódicos enviados al Broker MQTT (tópico base: `DVL/LILY-
   "date": "2026-06-04 16:04:00",
   "latitud": "-34.6037",
   "longitud": "-58.3816",
-  "Version": "V07.19.11",
   "index": 483
 }
 ```
@@ -191,7 +189,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
   "longitud": "-58.3816",
   "Tension_principal": 5.08,
   "Tension_backup": 4.208701,
-  "Version": "V07.19.11",
+  "Version": "V07.19.15",
   "reboot_count": 12,
   "conn_type": "GPRS",
   "conn_detail": "SIM7000 LTE-M",

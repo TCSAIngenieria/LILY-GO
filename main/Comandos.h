@@ -17,7 +17,5 @@ void cargarConfiguracionParser();
 void cargarConfiguracionUART2();
 bool iniciarUART2(bool modoModbus);
 const char *obtenerParidadModbus();
-void cargarConfiguracionEnvioModbus();
-bool envioModbusEnCola();
 
 #endif

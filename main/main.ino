@@ -53,7 +53,7 @@ HardwareSerial SensorSerial(2); // UART2
 #define LED_PIN 2
 #define WDT_TIMEOUT 120 // segundos para que reinicie por watchdog
 
-String versionado = "V07.19.11";
+String versionado = "V07.19.15";
 
 /*VARIABLES MQTT*/
 unsigned long ledTimer = 0;
@@ -204,7 +204,6 @@ void setup() {
   iniciarSerialModem();
 
   cargarConfiguracionUART2();
-  cargarConfiguracionEnvioModbus();
 
   preferences.begin("enables", true);
   en_sensor = preferences.getUInt("sensor", 0);
@@ -838,14 +837,7 @@ void loop() {
             topicModbus, ident, printCurrentTime(), ultimaLat, ultimaLon,
             numPkt, frameIdx);
 
-        if (envioModbusEnCola() && !flash_buffer_empty()) {
-          if (topicModbus.length() == 0 || jsonmodbus.length() == 0 ||
-              !flash_save_packet(jsonmodbus.c_str())) {
-            DVL_PRINTLN("[MODBUS] No se pudo encolar el reporte periodico.");
-          } else {
-            DVL_PRINTLN("[MODBUS] Reporte periodico encolado tras el historico.");
-          }
-        } else if (mqtt.connected()) {
+        if (mqtt.connected()) {
           if (topicModbus.length() == 0 || jsonmodbus.length() == 0) {
             DVL_PRINTLN(" ERROR: Topico o mensaje MQTT vacio. No se publica.");
           } else if (publish_mqtt_json(topicModbus, jsonmodbus)) {
@@ -946,31 +938,7 @@ void loop() {
 
   // Solo ciclo Modbus si está habilitado
   if (en_modbus && modbus_get_enabled()) {
-    const uint8_t changedIdx = modbus_loop();
-    if (changedIdx != 0) {
-      // Publicar antes de consultar otra ranura para conservar cada cambio.
-      String topicModbus = topic1 + "/MODBUS/" + String(changedIdx);
-      topicModbus.toUpperCase();
-      unsigned long numPkt = obtener_y_avanzar_numero_paquete();
-      String jsonmodbus = create_mqtt_json_modbus(
-          topicModbus, ident, printCurrentTime(), ultimaLat, ultimaLon,
-          numPkt, changedIdx);
-
-      DVL_PRINTF("[MODBUS] Cambio de datos en idx=%u. Procesando envio...\n",
-                 (unsigned int)changedIdx);
-      const bool historicoPendiente =
-          envioModbusEnCola() && !flash_buffer_empty();
-      if (jsonmodbus.length() > 0 &&
-          (historicoPendiente ||
-           !(mqtt.connected() && publish_mqtt_json(topicModbus, jsonmodbus)))) {
-        // Tambien encolar si el intento online falla; STIME sigue independiente.
-        if (flash_save_packet(jsonmodbus.c_str())) {
-          DVL_PRINTLN("[MODBUS] Cambio encolado en flash para envio posterior.");
-        } else {
-          DVL_PRINTLN("[MODBUS] No se pudo encolar el cambio en flash.");
-        }
-      }
-    }
+    modbus_loop();
   }
 
   if (en_wifi == 2) {

@@ -51,17 +51,6 @@ extern bool TINY_GSM_USE_GPRS;
 
 enum ParidadModbus : uint8_t { PARIDAD_NONE = 0, PARIDAD_EVEN = 1, PARIDAD_ODD = 2 };
 static ParidadModbus paridadModbus = PARIDAD_NONE;
-static bool modbusEncolaConHistorico = false;
-
-void cargarConfiguracionEnvioModbus() {
-  modbusEncolaConHistorico = false;
-  if (!preferences.begin("modbus_envio", true)) return;
-  modbusEncolaConHistorico = preferences.getBool("cola_hist", false);
-  preferences.end();
-}
-
-bool envioModbusEnCola() { return modbusEncolaConHistorico; }
-
 const char *obtenerParidadModbus() {
   switch (paridadModbus) {
     case PARIDAD_EVEN: return "EVEN";
@@ -296,31 +285,6 @@ String procesarComando(String comando) {
       } else {
         if (en_modbus && !iniciarUART2(true)) Serial.println("[UART2] ERROR al restaurar paridad anterior.");
         respuesta = "ERROR: No se pudo guardar paridad; verificar configuracion UART2";
-      }
-    }
-
-  } else if (comando.startsWith("DVL+SENVIO_MODBUS=")) {
-    String valor = comando.substring(String("DVL+SENVIO_MODBUS=").length());
-    valor.trim();
-    valor.toUpperCase();
-    if (valor != "COLA" && valor != "DIRECTO") {
-      respuesta = "ERROR: Envio Modbus invalido (COLA, DIRECTO)";
-    } else {
-      const bool nuevo = valor == "COLA";
-      if (nuevo == modbusEncolaConHistorico) {
-        respuesta = "ENVIO_MODBUS=" + valor;
-      } else {
-        bool guardado = preferences.begin("modbus_envio", false);
-        if (guardado) {
-          guardado = preferences.putBool("cola_hist", nuevo) == sizeof(bool);
-          preferences.end();
-        }
-        if (guardado) {
-          modbusEncolaConHistorico = nuevo;
-          respuesta = "ENVIO_MODBUS=" + valor;
-        } else {
-          respuesta = "ERROR: No se pudo guardar el modo de envio Modbus";
-        }
       }
     }
 
@@ -838,10 +802,6 @@ String procesarComando(String comando) {
 
   } else if (comando == "DVL+QPARITY_MODBUS") {
     respuesta = "PARITY_MODBUS=" + String(obtenerParidadModbus());
-
-  } else if (comando == "DVL+QENVIO_MODBUS") {
-    respuesta = String("ENVIO_MODBUS=") +
-                (modbusEncolaConHistorico ? "COLA" : "DIRECTO");
 
   } else if (comando == "DVL+QEN_BLE") {
     preferences.begin("enables", true);

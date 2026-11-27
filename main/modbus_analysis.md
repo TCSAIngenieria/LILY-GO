@@ -110,7 +110,7 @@ Implementación estándar del CRC-16 Modbus (polinomio `0xA001`, valor inicial `
 > [!NOTE]
 > Con 5 consultas activas cada una se repite aproximadamente cada 10 segundos; con 25, cada 50 segundos. Son mínimos aproximados (`2s × cantidad_de_consultas_activas`): otras tareas pueden demorarlas. Las posiciones vacías se saltan.
 
-Cada consulta publica también al recibir su primera respuesta válida o cuando cambian sus bytes de datos (datos_hexa) respecto de la última respuesta válida de ese idx. Una respuesta igual actualiza date_respuesta sin disparar otro envío; timeout, trama inválida o excepción no disparan el evento. Se conserva el mismo JSON y topic por idx. La publicación periódica por DVL+STIME y el keep-alive siguen independientes. Si el evento no puede publicarse, se intenta encolar en la flash existente, con su límite de 511 bytes por mensaje y su capacidad finita; los paquetes más antiguos pueden sobrescribirse al llenarse la cola. El evento se procesa antes de la siguiente consulta, sin esperar STIME. No se agregan comandos ni se cambia el orden de los datos.
+Cada respuesta válida actualiza la última lectura y su fecha en RAM. Solo al cumplirse `DVL+STIME` se publica un JSON por idx con esa última lectura; los cambios entre reportes no generan mensajes individuales.
 
 ### 4. Persistencia en Flash — [modbus_save_to_prefs()](Modbus.cpp) / [modbus_load_from_prefs()](Modbus.cpp)
 
@@ -182,7 +182,7 @@ La trama Modbus RTU que saldrá por UART2 será:
 
 Cuando llega el intervalo de publicación (`publishInterval`) y `en_modbus == 1`, el `main.ino` llama a [create_mqtt_json_modbus()](MQTT.cpp).
 
-El modo de envio Modbus se guarda con `DVL+SENVIO_MODBUS=COLA|DIRECTO` y se consulta con `DVL+QENVIO_MODBUS`. El valor inicial `DIRECTO` conserva la publicacion inmediata con MQTT conectado, aunque exista historico pendiente. En `COLA`, ambos caminos Modbus (cambio de `datos_hexa` y reporte periodico) encolan el JSON al final de la cola global si existe historico pendiente; cuando esta vacia publican directo si MQTT esta conectado. Sin MQTT se sigue guardando en ambos modos. El `while` de descarga historica sigue sin cambios y bloquea temporalmente las consultas Modbus. Los demas tipos de reporte no cambian.
+Con MQTT conectado, el reporte periódico Modbus se publica directamente; sin conexión se guarda en la cola flash existente. El `while` de descarga histórica sigue sin cambios y bloquea temporalmente las consultas Modbus.
 
 **El JSON resultante tiene esta estructura:**
 ```json
@@ -200,7 +200,6 @@ El modo de envio Modbus se guarda con `DVL+SENVIO_MODBUS=COLA|DIRECTO` y se cons
   "longitud": "-58.381600",
   "Tension_backup": 4.15,
   "Tension_principal": 12.3,
-  "Version": "V07.19.00",
   "index": 42
 }
 ```

@@ -30,8 +30,8 @@ void modbus_load_from_prefs();
 
 void modbus_print_frames();
 String modbus_get_frames_summary();
-// Devuelve el idx (1-25) con datos validos nuevos; 0 si no hubo cambio.
-uint8_t modbus_loop();
+// Consulta el siguiente idx configurado cuando se cumple el intervalo de polling.
+void modbus_loop();
 void modbus_clear_last_values();
 
 extern String modbus_lastValues[MODBUS_MAX_FRAMES];

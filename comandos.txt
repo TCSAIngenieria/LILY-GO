@@ -93,8 +93,6 @@ Permite definir tramas Modbus para ser consultadas periódicamente.
 - `DVL+SPARITY_MODBUS=NONE`, `DVL+SPARITY_MODBUS=EVEN` o `DVL+SPARITY_MODBUS=ODD`: configura la paridad y la guarda. El valor inicial es `NONE`.
 - `DVL+QPARITY_MODBUS`: consulta la paridad guardada; por ejemplo, `PARITY_MODBUS=EVEN`.
 - `DVL+SBAUD=<baud>` cambia la velocidad compartida sin modificar la paridad. Serial común usa 8N1; Modbus usa 8N1, 8E1 o 8O1 según la paridad guardada.
-- `DVL+SENVIO_MODBUS=COLA` o `DVL+SENVIO_MODBUS=DIRECTO`: selecciona y guarda el envio de los reportes Modbus. Por defecto es `DIRECTO`, como antes. En `COLA`, si hay historicos pendientes, los nuevos reportes por cambio y por STIME se agregan al final de la cola existente; con cola vacia se publican directamente si MQTT esta conectado. Sin MQTT se guardan en ambos modos. No cambia la descarga de historicos ni los demas reportes.
-- `DVL+QENVIO_MODBUS`: consulta el modo guardado; responde `ENVIO_MODBUS=COLA` o `ENVIO_MODBUS=DIRECTO`.
 - El MQTT Modbus incluye `baud` y `paridad`. `datos_hexa` conserva el orden de bytes recibido.
 - Si serial está activo, la paridad Modbus se guarda pero serial sigue en 8N1.
   Al habilitar Modbus se aplica su paridad guardada. Ambos valores se recuperan
@@ -139,7 +137,7 @@ admisible (2024-2099), el dato se guarda con fecha vacía. La limpieza por cambi
 de consulta, baud o paridad también limpia su fecha; el histórico flash queda.
 Las lecturas están en RAM y no se recuperan después de reiniciar.
 
-Cada consulta publica también al recibir su primera respuesta válida o cuando cambian sus bytes de datos (datos_hexa) respecto de la última respuesta válida de ese idx. Una respuesta igual actualiza date_respuesta sin disparar otro envío; timeout, trama inválida o excepción no disparan el evento. Se conserva el mismo JSON y topic por idx. La publicación periódica por DVL+STIME y el keep-alive siguen independientes. Si el evento no puede publicarse, se intenta encolar en la flash existente, con su límite de 511 bytes por mensaje y su capacidad finita; los paquetes más antiguos pueden sobrescribirse al llenarse la cola. El evento se procesa antes de la siguiente consulta, sin esperar STIME. No se agregan comandos ni se cambia el orden de los datos.
+Cada consulta se ejecuta según el polling Modbus, pero publica únicamente al cumplirse `DVL+STIME`. El JSON por idx incluye la última respuesta válida disponible en ese momento. Los cambios intermedios no generan publicaciones; con MQTT conectado se envía directamente y sin conexión se guarda en flash.
 
 Se mantienen 200 ms de espera, polling de 2 s y el límite de 511 bytes por
 mensaje offline. Los paquetes históricos pendientes mantienen el formato previo.
@@ -161,7 +159,7 @@ Estos comandos devuelven el estado actual de las configuraciones.
 
 | Comando | Retorna (Ejemplo) | Descripción |
 | :--- | :--- | :--- |
-| `DVL+VER` | `VERSION=V07.19.11` | Versión del firmware. |
+| `DVL+VER` | `VERSION=V07.19.15` | Versión del firmware. |
 | `DVL+QTIME` | `TIME=60` | Intervalo de publicación. |
 | `DVL+QKA` | `KEEP_ALIVE=900` | Intervalo de publicación de la trama Keep Alive (segundos). |
 | `DVL+QEVT=<id>` | `EV0=1,VPRIN,<,11.50,30,MQTT,ONESHOT` | Configuración de la regla de evento `<id>` (`0..3`). |
@@ -170,7 +168,6 @@ Estos comandos devuelven el estado actual de las configuraciones.
 | `DVL+QDT` | `RTC=...` / `DT0..DT3` | Hora `RTC` actual y listado de los 4 disparadores fecha/hora. |
 | `DVL+QBAUD` | `BAUD=4800` | Velocidad compartida de UART2. |
 | `DVL+QPARITY_MODBUS` | `PARITY_MODBUS=EVEN` | Paridad Modbus guardada. |
-| `DVL+QENVIO_MODBUS` | `ENVIO_MODBUS=DIRECTO` | Modo de envio Modbus guardado. |
 | `DVL+QLAT` | `LAT=-34.xxx` | Última latitud configurada. |
 | `DVL+QLONG` | `LONG=-58.xxx` | Última longitud configurada. |
 | `DVL+QFINI` | `START_MARKER=DATA,` | Marcador de inicio. |

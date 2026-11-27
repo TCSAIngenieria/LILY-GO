@@ -22,7 +22,7 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM, actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
-| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V07.19.11` |
+| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V07.19.15` |
 | `DVL+RESET` | Ejecuta un reinicio inmediato por software del microcontrolador ESP32 (`ESP.restart()`). | `DVL+RESET` | `>> Reiniciando dispositivo...` |
 | `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (en segundos). | `DVL+STIME=60` | `TIEMPO SETEADO OK` |
 | `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=60` |
@@ -139,8 +139,6 @@ Si llegan varios anuncios de la misma MAC y tipo durante ese escaneo, se publica
 | `DVL+QEN_MODBUS` | Consulta si Modbus está habilitado. | `DVL+QEN_MODBUS` | `EN_MODBUS=1` |
 | `DVL+SPARITY_MODBUS=<NONE\|EVEN\|ODD>` | Configura y guarda la paridad de Modbus. El valor inicial es `NONE`; si Modbus está inactivo se aplica al habilitarlo. | `DVL+SPARITY_MODBUS=EVEN` | `PARITY_MODBUS=EVEN` |
 | `DVL+QPARITY_MODBUS` | Consulta la paridad guardada para Modbus, incluso si está deshabilitado. | `DVL+QPARITY_MODBUS` | `PARITY_MODBUS=EVEN` |
-| `DVL+SENVIO_MODBUS=<DIRECTO\|COLA>` | Configura y guarda el envio de reportes Modbus. `DIRECTO` es el valor inicial; `COLA` agrega el reporte al final de la cola si hay historicos pendientes. | `DVL+SENVIO_MODBUS=COLA` | `ENVIO_MODBUS=COLA` |
-| `DVL+QENVIO_MODBUS` | Consulta el modo de envio Modbus guardado. | `DVL+QENVIO_MODBUS` | `ENVIO_MODBUS=DIRECTO` |
 | `DVL+MODBUS=<idx>,<id>,<func>,<addr>,<qty>` | Guarda una consulta en una de las 25 ranuras (`idx` 1-25). Admite números decimales o `0x` hexadecimales. | `DVL+MODBUS=25,3,3,0,1` | `[OK] MODBUS#25 ID=0x3 FUNC=0x3 ADDR=0x0 QTY=0x1` |
 | `DVL+MODBUSCLR=<idx\|ALL>` | Borra una ranura o todas. | `DVL+MODBUSCLR=ALL` | `[OK] Todas las tramas Modbus borradas` |
 | `DVL+QMODBUS` | Devuelve las consultas configuradas. | `DVL+QMODBUS` | `[OK] MODBUS#1 ID=0x03 FUNC=0x03 ADDR=0x0000 QTY=0x0001` |
@@ -155,7 +153,7 @@ La velocidad de UART2 se configura con `DVL+SBAUD` y se comparte con serial; cam
 
 El valor inicial de paridad es `NONE` cuando no existe uno guardado. Se aceptan mayúsculas y minúsculas; la consulta siempre devuelve `NONE`, `EVEN` u `ODD`. Un valor inválido devuelve `ERROR: Paridad invalida (NONE, EVEN, ODD)` sin modificar la configuración. Si serial está activo, el comando guarda la paridad Modbus pero serial continúa en 8N1. Tras reiniciar, se recuperan el baud y la paridad guardados y se aplica el formato del modo habilitado.
 
-`DVL+SENVIO_MODBUS` afecta tanto al reporte Modbus por cambio de datos como al periodico por `DVL+STIME`. En `DIRECTO`, si MQTT esta conectado se publica inmediatamente, aun con historicos pendientes; este es el comportamiento previo y el valor por defecto. En `COLA`, si hay cualquier paquete historico pendiente se guarda el nuevo JSON Modbus al final de la cola existente; con la cola vacia y MQTT conectado se publica inmediatamente. Sin MQTT, ambos modos usan la cola existente. El modo se conserva tras reiniciar. No cambia los reportes BLE, serial, ADC, sensores ni keep-alive; tampoco cambia el bloque de descarga de historicos, que sigue pausando las consultas Modbus mientras se ejecuta. Un valor distinto de `COLA` o `DIRECTO` se rechaza sin cambiar la configuracion.
+Modbus consulta los idx configurados de manera continua y publica únicamente al cumplirse `DVL+STIME`. El reporte de cada idx contiene su última respuesta válida. Si MQTT está conectado se publica directamente; sin conexión se guarda en flash. La descarga del histórico permanece igual y puede pausar temporalmente las consultas Modbus.
 
 Ejemplo para 4800 baud, paridad EVEN, 8 bits de datos y 1 bit de parada:
 
@@ -178,7 +176,7 @@ Cada mensaje MQTT Modbus incluye `baud` (número), `paridad` (`NONE`, `EVEN` u `
 
 Solo se actualizan respuesta, datos y fecha al validar ID, función, longitud y CRC. Para funciones 05/06 también se verifica el eco de dirección y valor. Ante timeout, trama inválida o excepción se conserva la última lectura válida de esa consulta. Antes de la primera lectura válida, `respuesta`, `datos_hexa` y `date_respuesta` están vacíos. Si al recibir un dato válido el reloj no tiene un año admisible (2024-2099), se guarda el dato con fecha vacía y no se le asigna una fecha después. Las lecturas y sus fechas están en RAM: se limpian al reiniciar, al reconfigurar o borrar la consulta y al cambiar baud o paridad; no se borran los paquetes históricos ya guardados.
 
-Cada consulta publica también al recibir su primera respuesta válida o cuando cambian sus bytes de datos (datos_hexa) respecto de la última respuesta válida de ese idx. Una respuesta igual actualiza date_respuesta sin disparar otro envío; timeout, trama inválida o excepción no disparan el evento. Se conserva el mismo JSON y topic por idx. La publicación periódica por DVL+STIME y el keep-alive siguen independientes. Si el evento no puede publicarse, se intenta encolar en la flash existente, con su límite de 511 bytes por mensaje y su capacidad finita; los paquetes más antiguos pueden sobrescribirse al llenarse la cola. El evento se procesa antes de la siguiente consulta, sin esperar STIME. No se agregan comandos ni se cambia el orden de los datos.
+Una respuesta válida actualiza `respuesta`, `datos_hexa` y `date_respuesta` en RAM, aunque el dato sea igual al anterior. Las respuestas fallidas conservan la última válida. Al cumplirse `DVL+STIME` se publica un JSON por cada idx configurado con el último dato disponible; los cambios entre reportes no se publican individualmente. El keep-alive usa `DVL+SKA` de forma independiente.
 
 El timeout RX sigue en 200 ms y el polling en una consulta cada 2 s como mínimo. La validación no identifica por sí sola respuestas tardías de lecturas al mismo ID y función con igual longitud pero distinta dirección, porque la respuesta no incluye la dirección inicial. El guardado offline mantiene el límite de 511 bytes de contenido por mensaje; un paquete mayor se rechaza. Los mensajes históricos ya encolados conservan su formato y tópico anteriores.
 
