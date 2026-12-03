@@ -185,7 +185,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
   "longitud": "-58.3816",
   "Tension_principal": 5.08,
   "Tension_backup": 4.208701,
-  "Version": "V07.20.01",
+  "Version": "V07.20.02",
   "reboot_count": 12,
   "conn_type": "GPRS",
   "conn_detail": "SIM7000 LTE-M",

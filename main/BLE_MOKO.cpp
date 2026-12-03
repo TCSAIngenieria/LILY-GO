@@ -2,6 +2,8 @@
 #include "Debug.h"
 
 #include "esp_task_wdt.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <utility>
 #include <vector>
 
@@ -9,6 +11,11 @@ static std::vector<MokoSensorData> _tempDataList;
 static std::vector<MokoSensorData> _h4DataList;
 static std::vector<std::pair<String, String>> _namedDevices;
 static bool _foundDevice = false;
+
+static SemaphoreHandle_t _bleMutex = nullptr;
+static volatile bool _acceptResults = false;
+static volatile bool _scanComplete = false;
+static volatile int _scanResultCount = 0;
 
 static const uint16_t MOKO_DOOR_MANUFACTURER_ID = 0x620A;
 static const size_t MOKO_DOOR_IBEACON_LENGTH = 25;
@@ -110,7 +117,43 @@ static bool mokoDoorTryParseAdvertisement(
 }
 
 class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
+public:
   void onResult(const NimBLEAdvertisedDevice *advertisedDevice) override {
+    if (!_acceptResults || advertisedDevice == nullptr) {
+      return;
+    }
+
+    if (_bleMutex != nullptr &&
+        xSemaphoreTake(_bleMutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+      return;
+    }
+
+    if (_acceptResults) {
+      processResult(advertisedDevice);
+    }
+
+    if (_bleMutex != nullptr) {
+      xSemaphoreGive(_bleMutex);
+    }
+  }
+
+  void onScanEnd(const NimBLEScanResults &scanResults, int reason) override {
+    (void)reason;
+    if (_bleMutex != nullptr) {
+      xSemaphoreTake(_bleMutex, portMAX_DELAY);
+    }
+    if (_acceptResults) {
+      _acceptResults = false;
+      _scanResultCount = scanResults.getCount();
+      _scanComplete = true;
+    }
+    if (_bleMutex != nullptr) {
+      xSemaphoreGive(_bleMutex);
+    }
+  }
+
+private:
+  void processResult(const NimBLEAdvertisedDevice *advertisedDevice) {
     DVL_PRINT("BLE Found: ");
     DVL_PRINT(advertisedDevice->getName().c_str());
     DVL_PRINT(" MAC: ");
@@ -639,6 +682,9 @@ void BLEMokoScanner::begin() {
   if (_initialized) {
     return;
   }
+  if (_bleMutex == nullptr) {
+    _bleMutex = xSemaphoreCreateMutex();
+  }
   DVL_PRINTLN("Inicializando NimBLE...");
   NimBLEDevice::setScanFilterMode(2); // misma MAC con distintos slots de datos
   NimBLEDevice::init("LILY-GO-BLE");
@@ -662,16 +708,33 @@ void BLEMokoScanner::loop() {
   if (!_scanning) {
     if (now - lastScanTime > SCAN_INTERVAL) {
       DVL_PRINTLN("Iniciando escaneo NimBLE no bloqueante...");
+      if (_bleMutex != nullptr) {
+        xSemaphoreTake(_bleMutex, portMAX_DELAY);
+      }
       _foundDevice = false;
+      _scanComplete = false;
+      _scanResultCount = 0;
       _tempDataList.clear();
       _h4DataList.clear();
       _namedDevices.clear();
+      _acceptResults = (pBLEScan != nullptr);
+      if (_bleMutex != nullptr) {
+        xSemaphoreGive(_bleMutex);
+      }
 
       if (pBLEScan != nullptr) {
         if (pBLEScan->start(SCAN_DURATION * 1000, false)) {
           _scanning = true;
           _scanStartTime = now;
         } else {
+          if (_bleMutex != nullptr) {
+            xSemaphoreTake(_bleMutex, portMAX_DELAY);
+          }
+          _acceptResults = false;
+          _scanComplete = false;
+          if (_bleMutex != nullptr) {
+            xSemaphoreGive(_bleMutex);
+          }
           DVL_PRINTLN("Fallo al iniciar pBLEScan->start()");
           lastScanTime = now;
         }
@@ -683,46 +746,82 @@ void BLEMokoScanner::loop() {
     return;
   }
 
-  // Mientras NimBLE escanea en segundo plano, retornar de inmediato sin bloquear loop()
-  if (pBLEScan != nullptr && pBLEScan->isScanning()) {
+  // Esperar confirmacion formal de onScanEnd() desde Core 0 sin bloquear loop()
+  if (!_scanComplete) {
     if (now - _scanStartTime >= (unsigned long)(SCAN_DURATION + 3) * 1000UL) {
       DVL_PRINTLN("[BLE] Timeout esperando fin de escaneo, deteniendo...");
-      pBLEScan->stop();
+      if (_bleMutex != nullptr) {
+        xSemaphoreTake(_bleMutex, portMAX_DELAY);
+      }
+      _acceptResults = false;
+      if (_bleMutex != nullptr) {
+        xSemaphoreGive(_bleMutex);
+      }
+
+      // Llamar stop() fuera del mutex para evitar deadlock con la tarea host en Core 0
+      if (pBLEScan != nullptr && pBLEScan->isScanning()) {
+        pBLEScan->stop();
+      }
+      vTaskDelay(pdMS_TO_TICKS(10));
+
+      if (_bleMutex != nullptr) {
+        xSemaphoreTake(_bleMutex, portMAX_DELAY);
+      }
+      _scanResultCount =
+          (pBLEScan != nullptr) ? pBLEScan->getResults().getCount() : 0;
+      _scanComplete = true;
+      if (_bleMutex != nullptr) {
+        xSemaphoreGive(_bleMutex);
+      }
+    } else {
+      return;
     }
+  }
+
+  if (pBLEScan != nullptr && pBLEScan->isScanning()) {
     return;
   }
 
-  // Escaneo finalizado: consolidar resultados y liberar scan
-  _scanning = false;
-  lastScanTime = millis();
-
-  if (pBLEScan == nullptr) {
-    return;
+  // Escaneo finalizado y callbacks en Core 0 concluidos: consolidar y liberar scan
+  if (_bleMutex != nullptr) {
+    xSemaphoreTake(_bleMutex, portMAX_DELAY);
   }
 
-  NimBLEScanResults results = pBLEScan->getResults();
-  DVL_PRINT("Dispositivos encontrados: ");
-  DVL_PRINTLN(results.getCount());
+  if (pBLEScan != nullptr) {
+    DVL_PRINT("Dispositivos encontrados: ");
+    DVL_PRINTLN(_scanResultCount);
 
-  for (const auto &h4Data : _h4DataList) {
-    for (const auto &device : _namedDevices) {
-      if (device.first == h4Data.mac) {
-        MokoSensorData data = h4Data;
-        data.name = device.second;
-        storeLatest(_tempDataList, data);
-        _foundDevice = true;
-        break;
+    for (const auto &h4Data : _h4DataList) {
+      for (const auto &device : _namedDevices) {
+        if (device.first == h4Data.mac) {
+          MokoSensorData data = h4Data;
+          data.name = device.second;
+          storeLatest(_tempDataList, data);
+          _foundDevice = true;
+          break;
+        }
       }
     }
+
+    if (_foundDevice && _tempDataList.size() > 0) {
+      latestData = _tempDataList;
+      newDataAvailable = true;
+      DVL_PRINTLN("Datos de sensor actualizados (" + String(latestData.size()) +
+                  " tramas BLE).");
+    }
+
+    pBLEScan->clearResults();
   }
 
-  if (_foundDevice && _tempDataList.size() > 0) {
-    latestData = _tempDataList;
-    newDataAvailable = true;
-    DVL_PRINTLN("Datos de sensor actualizados (" + String(latestData.size()) + " tramas BLE).");
+  _scanComplete = false;
+  _acceptResults = false;
+
+  if (_bleMutex != nullptr) {
+    xSemaphoreGive(_bleMutex);
   }
 
-  pBLEScan->clearResults();
+  _scanning = false;
+  lastScanTime = millis();
 }
 
 std::vector<MokoSensorData> BLEMokoScanner::getLatestData() {
