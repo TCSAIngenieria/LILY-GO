@@ -123,7 +123,7 @@ void leerYRetransmitirSerial(Stream &serial) {
       jsonBuffer.trim();
       if (jsonBuffer.length() > 0) {
         // Parsear para extraer el tópico y validar el JSON
-        StaticJsonDocument<2048> doc;
+        DynamicJsonDocument doc(2048);
         DeserializationError error = deserializeJson(doc, jsonBuffer);
         if (!error && doc.containsKey("topic")) {
           String sendTopic = doc["topic"].as<String>();

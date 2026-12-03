@@ -631,6 +631,8 @@ BLEMokoScanner::BLEMokoScanner() {
   lastScanTime = 0;
   pBLEScan = nullptr;
   _initialized = false;
+  _scanning = false;
+  _scanStartTime = 0;
 }
 
 void BLEMokoScanner::begin() {
@@ -656,58 +658,71 @@ void BLEMokoScanner::loop() {
   }
 
   unsigned long now = millis();
-  if (now - lastScanTime > SCAN_INTERVAL) {
-    lastScanTime = now;
-    DVL_PRINTLN("Iniciando escaneo NimBLE...");
-    _foundDevice = false; // Reset for this scan
-    _tempDataList.clear(); // Limpiar la lista de dispisitivos detectados en iteraciones previas
-    _h4DataList.clear();
-    _namedDevices.clear();
 
-    // Explicitly pass 'false' to ensure we pick the synchronous overload
-    // returning results start(duration, is_continue)
-    if (pBLEScan != nullptr) {
-      DVL_PRINTLN(">> pBLEScan->start(5000, false)...");
-      if (pBLEScan->start(
-              SCAN_DURATION * 1000,
-              false)) { // NimBLE uses ms usually, but check overloaded version
-        // If start returns true (async started), we wait
-        while (pBLEScan->isScanning()) {
-          delay(100);
-          esp_task_wdt_reset();
+  if (!_scanning) {
+    if (now - lastScanTime > SCAN_INTERVAL) {
+      DVL_PRINTLN("Iniciando escaneo NimBLE no bloqueante...");
+      _foundDevice = false;
+      _tempDataList.clear();
+      _h4DataList.clear();
+      _namedDevices.clear();
+
+      if (pBLEScan != nullptr) {
+        if (pBLEScan->start(SCAN_DURATION * 1000, false)) {
+          _scanning = true;
+          _scanStartTime = now;
+        } else {
+          DVL_PRINTLN("Fallo al iniciar pBLEScan->start()");
+          lastScanTime = now;
         }
       } else {
-        DVL_PRINTLN("Fallo al iniciar pBLEScan->start()");
-      }
-
-      NimBLEScanResults results = pBLEScan->getResults();
-      DVL_PRINT("Dispositivos encontrados: ");
-      DVL_PRINTLN(results.getCount());
-    } else {
-      DVL_PRINTLN("Error: pBLEScan es nulo");
-      return;
-    }
-
-    for (const auto &h4Data : _h4DataList) {
-      for (const auto &device : _namedDevices) {
-        if (device.first == h4Data.mac) {
-          MokoSensorData data = h4Data;
-          data.name = device.second;
-          storeLatest(_tempDataList, data);
-          _foundDevice = true;
-          break;
-        }
+        DVL_PRINTLN("Error: pBLEScan es nulo");
+        lastScanTime = now;
       }
     }
-
-    if (_foundDevice && _tempDataList.size() > 0) {
-      latestData = _tempDataList;
-      newDataAvailable = true;
-      DVL_PRINTLN("Datos de sensor actualizados (" + String(latestData.size()) + " tramas BLE).");
-    }
-
-    pBLEScan->clearResults();
+    return;
   }
+
+  // Mientras NimBLE escanea en segundo plano, retornar de inmediato sin bloquear loop()
+  if (pBLEScan != nullptr && pBLEScan->isScanning()) {
+    if (now - _scanStartTime >= (unsigned long)(SCAN_DURATION + 3) * 1000UL) {
+      DVL_PRINTLN("[BLE] Timeout esperando fin de escaneo, deteniendo...");
+      pBLEScan->stop();
+    }
+    return;
+  }
+
+  // Escaneo finalizado: consolidar resultados y liberar scan
+  _scanning = false;
+  lastScanTime = millis();
+
+  if (pBLEScan == nullptr) {
+    return;
+  }
+
+  NimBLEScanResults results = pBLEScan->getResults();
+  DVL_PRINT("Dispositivos encontrados: ");
+  DVL_PRINTLN(results.getCount());
+
+  for (const auto &h4Data : _h4DataList) {
+    for (const auto &device : _namedDevices) {
+      if (device.first == h4Data.mac) {
+        MokoSensorData data = h4Data;
+        data.name = device.second;
+        storeLatest(_tempDataList, data);
+        _foundDevice = true;
+        break;
+      }
+    }
+  }
+
+  if (_foundDevice && _tempDataList.size() > 0) {
+    latestData = _tempDataList;
+    newDataAvailable = true;
+    DVL_PRINTLN("Datos de sensor actualizados (" + String(latestData.size()) + " tramas BLE).");
+  }
+
+  pBLEScan->clearResults();
 }
 
 std::vector<MokoSensorData> BLEMokoScanner::getLatestData() {

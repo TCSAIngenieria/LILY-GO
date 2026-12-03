@@ -22,7 +22,7 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM, actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
-| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V07.20.00` |
+| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V07.20.01` |
 | `DVL+RESET` | Ejecuta un reinicio inmediato por software del microcontrolador ESP32 (`ESP.restart()`). | `DVL+RESET` | `>> Reiniciando dispositivo...` |
 | `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (en segundos). | `DVL+STIME=60` | `TIEMPO SETEADO OK` |
 | `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=60` |
@@ -178,7 +178,7 @@ Solo se actualizan respuesta, datos y fecha al validar ID, función, longitud y 
 
 Una respuesta válida actualiza `respuesta`, `datos_hexa` y `date_respuesta` en RAM, aunque el dato sea igual al anterior. Las respuestas fallidas conservan la última válida. Al cumplirse `DVL+STIME` se publica un JSON por cada idx configurado con el último dato disponible; los cambios entre reportes no se publican individualmente. El keep-alive usa `DVL+SKA` de forma independiente.
 
-El timeout RX sigue en 200 ms y el polling en una consulta cada 2 s como mínimo. La validación no identifica por sí sola respuestas tardías de lecturas al mismo ID y función con igual longitud pero distinta dirección, porque la respuesta no incluye la dirección inicial. El guardado offline mantiene el límite de 511 bytes de contenido por mensaje; un paquete mayor se rechaza. Los mensajes históricos ya encolados conservan su formato y tópico anteriores.
+El timeout RX sigue en 200 ms (con vaciado previo de bytes residuales antes de transmitir y buffer de 256 bytes, validando `qty` 1..125 para funciones `03`/`04` y 1..2000 para `01`/`02`) y el polling en una consulta cada 2 s como mínimo. El guardado offline en Flash SPIFFS admite hasta **2047 bytes** de contenido por mensaje (`MAX_PACKET_SIZE = 2048`), en paridad con el buffer MQTT, con vaciado por lotes no bloqueante al reconectar. Los mensajes históricos ya encolados conservan su formato y tópico anteriores.
 
 ---
 

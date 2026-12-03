@@ -71,6 +71,8 @@ private:
 
   friend class MyAdvertisedDeviceCallbacks;
   bool _initialized;
+  bool _scanning;
+  unsigned long _scanStartTime;
 };
 
 #endif

@@ -208,7 +208,7 @@ Con MQTT conectado, el reporte periódico Modbus se publica directamente; sin co
 - `consulta` se genera con el mismo constructor que la transmisión UART, incluido el CRC. `respuesta` es la última trama válida completa; `datos_hexa` contiene solo sus datos sin espacios, cabecera ni CRC. Reemplazan las claves dinámicas `addr...`.
 - `date_respuesta` indica cuándo se recibió el dato válido; `date`, cuándo se armó el mensaje. Un fallo conserva respuesta, datos y fecha anteriores. Antes de la primera respuesta válida quedan vacíos.
 - Reconfigurar o borrar una consulta limpia sus tres valores. Cambiar baud o paridad limpia los de todas las consultas. Son datos en RAM y se pierden al reiniciar; los paquetes históricos guardados no se borran.
-- El límite offline permanece en 511 bytes de contenido por paquete y los buffers JSON/MQTT mantienen sus tamaños anteriores. Los mensajes ya encolados conservan su formato y tópico previos.
+- El límite offline en Flash SPIFFS se amplió a 2047 bytes de contenido por paquete (`MAX_PACKET_SIZE = 2048`) en paridad con el buffer MQTT de 2048 bytes, y la descarga histórica opera por lotes para evitar bloqueos. Los mensajes ya encolados conservan su formato y tópico previos.
 
 **Topic de publicación:** `DVL/LILY-GO/<ID_LILY>/MODBUS/<idx>`
 
@@ -305,13 +305,12 @@ sequenceDiagram
 | **Timeout RX** | 200ms |
 | **Persistencia** | Flash (Preferences, namespace `"modbus"`) |
 | **Exclusión mutua** | Con `EN_SERIAL` (comparten UART2) |
-| **Buffer RX** | 64 bytes |
+| **Buffer RX** | 256 bytes (estándar ADU Modbus RTU) |
 | **Formato respuesta** | String hexadecimal crudo |
 
 ## Límites actuales
 
-- La persistencia de consultas aún no verifica el resultado de cada escritura. Una comprobación de recuperación tras reiniciar no equivale a simular fallos de escritura o pérdida de alimentación durante el guardado.
-- La respuesta de lectura no permite identificar por sí sola toda trama tardía de otro turno con mismo ID, función y cantidad. El colector actual no separa varias respuestas acumuladas y mantiene su ventana fija de 200 ms. Las mejoras de recepción y el comando de timeout quedan pendientes.
-- El buffer RX de 64 bytes permite respuestas de lectura 03/04 de hasta 29 registros por tamaño (63 bytes); la velocidad y el tiempo de respuesta pueden imponer un máximo menor. La validación genérica actual extrae datos de funciones 01-06; no implica soporte universal de cualquier función Modbus ingresada al comando.
-- Además del idx, el comando tiene campos ID, función, dirección y cantidad cuya validación de rangos/texto no se amplió en este trabajo. La conversión usa base automática (`strtol` con base 0): evitar ceros iniciales en valores decimales, porque se interpretan como octales. Utilizar `8` o `0x08` para ocho; no `08`.
-- El indicador de fecha admite años 2024-2099 y no certifica precisión absoluta ni sincronización reciente del reloj. El fix UTC existente se conserva. Los tamaños JSON/MQTT y el límite flash de 512 bytes no se modifican en esta revisión.
+- La persistencia de consultas aún no verifica el resultado de cada escritura en `Preferences`.
+- Antes de cada transmisión TX se vacían los bytes residuales pendientes en UART2 para evitar que respuestas tardías o ruido RS-485 corrompan la trama siguiente, manteniendo la ventana de espera de 200 ms.
+- El buffer RX de 256 bytes cubre el estándar Modbus RTU (`qty` validado en `1..125` para funciones `03`/`04` y `1..2000` para `01`/`02`; funciones soportadas `01..06`). La conversión en `DVL+MODBUS` usa base automática (`strtol` con base 0): evitar ceros iniciales en decimales.
+- El indicador de fecha admite años 2024-2099 y conserva el fix UTC existente. El límite offline en Flash SPIFFS coincide ahora con el buffer MQTT (`MAX_PACKET_SIZE = 2048` bytes).

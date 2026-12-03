@@ -220,9 +220,10 @@ String create_mqtt_json_serial(String topic, String ident, String S0, String S1,
   doc["longitud"] = longitud;
   doc["index"] = numeroPaquete;
 
-  char payload[512];
+  String payload;
+  payload.reserve(512);
   serializeJson(doc, payload);
-  return String(payload);
+  return payload;
 }
 
 String create_mqtt_json_modbus(String topic, String ident, String fechayhora,
@@ -231,7 +232,7 @@ String create_mqtt_json_modbus(String topic, String ident, String fechayhora,
                                uint8_t frameIdx) {
   ModbusFrameCfg frame;
   if (!modbus_get_frame(frameIdx, frame) || !frame.used) return "";
-  StaticJsonDocument<2048> doc;
+  DynamicJsonDocument doc(2048);
   doc["topic"] = topic;
   doc["ident"] = ident;
   doc["baud"] = serialBaud;
@@ -248,9 +249,10 @@ String create_mqtt_json_modbus(String topic, String ident, String fechayhora,
   doc["longitud"] = longitud;
   doc["index"] = numeroPaquete;
 
-  char payload[2048];
+  String payload;
+  payload.reserve(512);
   serializeJson(doc, payload);
-  return String(payload);
+  return payload;
 }
 
 String create_mqtt_json_adc(String topic, String ident, String fechayhora, float adc0,
@@ -296,16 +298,17 @@ String create_mqtt_json_keepalive(String topic, String ident, String fechayhora,
   doc["RSRP"] = rsrp;
   doc["RSSI"] = rssi;
 
-  char payload[768];
+  String payload;
+  payload.reserve(512);
   serializeJson(doc, payload);
-  return String(payload);
+  return payload;
 }
 
 String create_mqtt_json_ble(String topic, String ident, String fechayhora,
                             const MokoSensorData& data,
                             String latitud, String longitud, float Vbackup,
                             float Vprincipal, unsigned long numeroPaquete) {
-  StaticJsonDocument<2048> doc;
+  DynamicJsonDocument doc(2048);
   
   doc["topic"] = topic;
   if (data.name.length() > 0) doc["name"] = data.name;
@@ -393,7 +396,8 @@ String create_mqtt_json_ble(String topic, String ident, String fechayhora,
     doc["Accel_Z"] = data.accelZ;
   }
 
-  char payload[2048];
+  String payload;
+  payload.reserve(512);
   serializeJson(doc, payload);
-  return String(payload);
+  return payload;
 }

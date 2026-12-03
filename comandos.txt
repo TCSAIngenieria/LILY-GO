@@ -139,8 +139,7 @@ Las lecturas están en RAM y no se recuperan después de reiniciar.
 
 Cada consulta se ejecuta según el polling Modbus, pero publica únicamente al cumplirse `DVL+STIME`. El JSON por idx incluye la última respuesta válida disponible en ese momento. Los cambios intermedios no generan publicaciones; con MQTT conectado se envía directamente y sin conexión se guarda en flash.
 
-Se mantienen 200 ms de espera, polling de 2 s y el límite de 511 bytes por
-mensaje offline. Los paquetes históricos pendientes mantienen el formato previo.
+Se mantienen 200 ms de espera (con vaciado RX previo a TX y buffer de 256 bytes, validando `qty` según función), polling de 2 s y límite offline ampliado a 2047 bytes por mensaje (`MAX_PACKET_SIZE = 2048`). Los paquetes históricos pendientes mantienen el formato previo.
 
 ### Borrar Trama
 - **Sintaxis:** `DVL+MODBUSCLR=<idx|ALL>`
@@ -159,7 +158,7 @@ Estos comandos devuelven el estado actual de las configuraciones.
 
 | Comando | Retorna (Ejemplo) | Descripción |
 | :--- | :--- | :--- |
-| `DVL+VER` | `VERSION=V07.20.00` | Versión del firmware. |
+| `DVL+VER` | `VERSION=V07.20.01` | Versión del firmware. |
 | `DVL+QTIME` | `TIME=60` | Intervalo de publicación. |
 | `DVL+QKA` | `KEEP_ALIVE=900` | Intervalo de publicación de la trama Keep Alive (segundos). |
 | `DVL+QEVT=<id>` | `EV0=1,VPRIN,<,11.50,30,MQTT,ONESHOT` | Configuración de la regla de evento `<id>` (`0..3`). |

@@ -53,7 +53,7 @@ HardwareSerial SensorSerial(2); // UART2
 #define LED_PIN 2
 #define WDT_TIMEOUT 120 // segundos para que reinicie por watchdog
 
-String versionado = "V07.20.00";
+String versionado = "V07.20.01";
 
 /*VARIABLES MQTT*/
 unsigned long ledTimer = 0;
@@ -699,41 +699,46 @@ void loop() {
     sensor->loop();
   }
 
-  // ---- LECTURA DE FLASH ----
+  // ---- LECTURA DE FLASH (vaciado por lotes para no bloquear loop/WDT) ----
   if (now - last_flash_read > Packets_read_Interval) {
+    last_flash_read = now;
+    const int MAX_FLASH_BATCH = 5;
+    int sentInBatch = 0;
+    int attempts = 0;
+    bool networkReady = mqtt.connected() &&
+                        ((WiFi.status() == WL_CONNECTED) ||
+                         (en_modem && isGprsActive && isModemConnected));
 
-    while (!flash_buffer_empty()) {
+    while (networkReady && !flash_buffer_empty() &&
+           sentInBatch < MAX_FLASH_BATCH && attempts < (MAX_FLASH_BATCH * 2)) {
+      attempts++;
       const char *packetStr = flash_get_next_packet();
       esp_task_wdt_reset();
 
-      if (packetStr == nullptr)
-        break;
-      
-      last_flash_read = now;
+      if (packetStr == nullptr) {
+        if (flash_buffer_empty()) break;
+        continue; // Saltar entrada faltante/corrupta ya avanzada
+      }
+
       String sendTopic = topic1;
-      StaticJsonDocument<2048> doc;
+      DynamicJsonDocument doc(2048);
       if (!deserializeJson(doc, packetStr) && doc.containsKey("topic")) {
         sendTopic = doc["topic"].as<String>();
       }
 
-      if (WiFi.status() == WL_CONNECTED && mqtt.connected()) {
-        if (publish_mqtt_json(sendTopic, String(packetStr))) {
-          flash_mark_packet_sent();
-          mqttUltimaConexionOK = millis(); //  Reset tambien con datos del buffer
-        } else {
-          break;
-        }
-      } else if (en_modem && isGprsActive && isModemConnected &&
-                 mqtt.connected()) {
-        if (publish_mqtt_json(sendTopic, String(packetStr))) {
-          flash_mark_packet_sent();
-          mqttUltimaConexionOK = millis(); //  Reset tambien con datos del buffer
-        } else {
-          break;
-        }
+      if (publish_mqtt_json(sendTopic, String(packetStr))) {
+        flash_mark_packet_sent();
+        mqttUltimaConexionOK = millis();
+        sentInBatch++;
+        mqtt.loop();
+        vTaskDelay(1);
       } else {
         break;
       }
+
+      networkReady = mqtt.connected() &&
+                     ((WiFi.status() == WL_CONNECTED) ||
+                      (en_modem && isGprsActive && isModemConnected));
     }
   }
 

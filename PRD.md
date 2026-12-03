@@ -172,11 +172,7 @@ lectura válida anterior. Sin lectura válida previa, respuesta, datos y fecha
 se publican vacíos. Una lectura válida recibida sin fecha de reloj admisible
 (2024-2099) se guarda con `date_respuesta` vacía, sin completarla retroactivamente.
 
-El límite offline sigue siendo 511 bytes de contenido por mensaje. La cantidad
-de consultas aumenta el número de mensajes por intervalo, no ese límite individual.
-La recepción actual no separa tramas acumuladas ni elimina bytes pendientes antes
-de transmitir; las respuestas tardías requieren una revisión aparte. No se agregó
-un comando de timeout ni se modificaron los tiempos para esta versión.
+El límite offline en Flash SPIFFS coincide con el buffer MQTT (**2047 bytes** de contenido por mensaje, `MAX_PACKET_SIZE = 2048`), con vaciado por lotes no bloqueante al reconectar y limpieza previa de RX antes de cada transmisión Modbus RTU.
 
 ### 5.3 Payload de Diagnóstico (Keep-Alive)
 Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<seg>` / `DVL+QKA` (**900 segundos** por defecto), con información técnica del módem y estado de la red celular:
@@ -189,7 +185,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
   "longitud": "-58.3816",
   "Tension_principal": 5.08,
   "Tension_backup": 4.208701,
-  "Version": "V07.20.00",
+  "Version": "V07.20.01",
   "reboot_count": 12,
   "conn_type": "GPRS",
   "conn_detail": "SIM7000 LTE-M",

@@ -62,7 +62,7 @@ void handleRetransmit() {
     DVL_PRINTLN("[BRIDGE] JSON recibido por HTTP POST:");
     DVL_PRINTLN(payload);
 
-    StaticJsonDocument<2048> doc;
+    DynamicJsonDocument doc(2048);
     DeserializationError error = deserializeJson(doc, payload);
     if (!error && doc.containsKey("topic")) {
       String topic = doc["topic"].as<String>();

@@ -3,7 +3,7 @@
 
 
 #define MAX_PACKETS 1440
-#define MAX_PACKET_SIZE 512
+#define MAX_PACKET_SIZE 2048
 
 
 #include <Arduino.h>

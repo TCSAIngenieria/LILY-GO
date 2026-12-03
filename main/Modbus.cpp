@@ -285,6 +285,11 @@ static void modbus_send_frame(const ModbusFrameCfg& f, uint8_t frameIndex) {
   uint8_t frame[8];
   modbus_build_request(f, frame);
 
+  // Vaciar bytes residuales (respuestas tardias o ruido RS-485) antes de transmitir
+  while (mbPort->available()) {
+    mbPort->read();
+  }
+
   mbPort->write(frame, sizeof(frame));
   mbPort->flush();
 
@@ -292,19 +297,23 @@ static void modbus_send_frame(const ModbusFrameCfg& f, uint8_t frameIndex) {
   for (int i = 0; i < 8; i++) DVL_PRINTF("%02X ", frame[i]);
   DVL_PRINTLN("");
 
-  // Leer respuesta rápida
+  // Leer respuesta rápida (hasta 256 bytes, maximo estandar ADU Modbus RTU)
   unsigned long t0 = millis();
-  uint8_t buffer[64];
+  uint8_t buffer[256];
   int len = 0;
   time_t receivedAt = 0;
 
   while (millis() - t0 < 200) {
-    while (mbPort->available() && len < sizeof(buffer)) {
-      int c = mbPort->read();
-      if (c >= 0) {
-        buffer[len++] = (uint8_t)c;
-        time(&receivedAt);
+    if (mbPort->available()) {
+      while (mbPort->available() && len < (int)sizeof(buffer)) {
+        int c = mbPort->read();
+        if (c >= 0) {
+          buffer[len++] = (uint8_t)c;
+          time(&receivedAt);
+        }
       }
+    } else {
+      vTaskDelay(1);
     }
   }
 

@@ -610,6 +610,12 @@ String procesarComando(String comando) {
 
       if (!validIdx) {
         respuesta = "[ERR] idx debe ser 1.." + String(MODBUS_MAX_FRAMES);
+      } else if ((func == 0x03 || func == 0x04) && (qty < 1 || qty > 125)) {
+        respuesta = "[ERR] QTY invalido para FUNC 0x03/0x04 (rango 1..125 registros)";
+      } else if ((func == 0x01 || func == 0x02) && (qty < 1 || qty > 2000)) {
+        respuesta = "[ERR] QTY invalido para FUNC 0x01/0x02 (rango 1..2000 bits)";
+      } else if (func < 0x01 || func > 0x06) {
+        respuesta = "[ERR] FUNC Modbus no soportada (permitidas: 1..6)";
       } else {
         bool ok = modbus_set_frame(idx, id, func, addr, qty);
         if (ok) {
