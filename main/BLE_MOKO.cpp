@@ -168,29 +168,11 @@ public:
 
 private:
   void processResult(const NimBLEAdvertisedDevice *advertisedDevice) {
-    DVL_PRINT("BLE Found: ");
-    DVL_PRINT(advertisedDevice->getName().c_str());
-    DVL_PRINT(" MAC: ");
-    DVL_PRINT(advertisedDevice->getAddress().toString().c_str());
-    DVL_PRINT(" RSSI: ");
-    DVL_PRINTLN(advertisedDevice->getRSSI());
-
     std::string macAddress = advertisedDevice->getAddress().toString();
     String cleanMac = cleanMacAddress(macAddress);
     bool named = advertisedDevice->haveName() &&
                  (advertisedDevice->getName().find("DVL") != std::string::npos ||
                   advertisedDevice->getName().find("PaPeR") != std::string::npos);
-    if (named) {
-      rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
-
-      // MOKO Door usa manufacturer data; darle prioridad sobre los slots FEAB.
-      MokoSensorData doorData;
-      if (mokoDoorTryParseAdvertisement(advertisedDevice, doorData)) {
-        storeLatest(_tempDataList, doorData);
-        _foundDevice = true;
-        return;
-      }
-    }
 
     // ==================== MOKO BEACONX PRO (H4 Pro) ====================
     bool isMoko = false;
@@ -202,6 +184,29 @@ private:
           payload_check[i + 1] == 0xAB && payload_check[i + 2] == 0xFE) {
         isMoko = true;
         break;
+      }
+    }
+
+    if (!named && !isMoko) {
+      return;
+    }
+
+    DVL_PRINT("BLE Found: ");
+    DVL_PRINT(advertisedDevice->getName().c_str());
+    DVL_PRINT(" MAC: ");
+    DVL_PRINT(macAddress.c_str());
+    DVL_PRINT(" RSSI: ");
+    DVL_PRINTLN(advertisedDevice->getRSSI());
+
+    if (named) {
+      rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
+
+      // MOKO Door usa manufacturer data; darle prioridad sobre los slots FEAB.
+      MokoSensorData doorData;
+      if (mokoDoorTryParseAdvertisement(advertisedDevice, doorData)) {
+        storeLatest(_tempDataList, doorData);
+        _foundDevice = true;
+        return;
       }
     }
 
@@ -530,14 +535,6 @@ private:
           hexData += String(output);
         }
         DVL_PRINTLN(hexData);
-
-        MokoSensorData _tempData;
-        _tempData.rawHex = hexData;
-        _tempData.valid = true;
-        _tempData.name = "TARGET_DEVICE";
-        _tempData.mac = macAddress.c_str();
-        _tempData.rssi = advertisedDevice->getRSSI();
-        _tempData.lastUpdate = millis();
       } else {
         DVL_PRINTLN("No Manufacturer Data");
       }
@@ -654,8 +651,7 @@ private:
 
         if (data.length() >= 7) {
           uint8_t batt = (uint8_t)data[2];
-          _tempData.batteryLevel =
-              map(batt, 0, 100, 0, 3000);
+          _tempData.batteryLevel = constrain((int)batt, 0, 100);
 
           int16_t tempRaw = ((uint8_t)data[3] << 8) | (uint8_t)data[4];
           _tempData.temperature = tempRaw / 100.0;

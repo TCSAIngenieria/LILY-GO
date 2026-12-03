@@ -27,7 +27,6 @@ char separator = ',';
 String sensorValues[16]; // S0...S15
 
 extern HardwareSerial SensorSerial;
-extern HardwareSerial SensorSerial;
 extern float filterADC[2][2];
 extern float paramADC[2][2];
 extern int cantMed;
@@ -212,9 +211,17 @@ String procesarComando(String comando) {
     /* COMANDOS TIEMPO PUBLICACIoN DATOS */
   } else if (comando.startsWith("DVL+STIME=")) {
     String publishInterval_s = comando.substring(10);
-    guardar_en_flash("time", publishInterval_s);
-    publishInterval = strtoul(publishInterval_s.c_str(), NULL, 10);
-    respuesta = "TIEMPO SETEADO OK";
+    publishInterval_s.trim();
+    char *endPtr = nullptr;
+    unsigned long val = strtoul(publishInterval_s.c_str(), &endPtr, 10);
+    if (publishInterval_s.length() > 0 && endPtr != nullptr && *endPtr == '\0' && val > 0) {
+      String cleanVal = String(val);
+      guardar_en_flash("time", cleanVal);
+      publishInterval = val;
+      respuesta = "TIEMPO SETEADO OK";
+    } else {
+      respuesta = "[ERR] Intervalo de publicacion invalido (debe ser > 0 segundos)";
+    }
 
   } else if (comando.startsWith("DVL+SKA=")) {
     String ka_s = comando.substring(8);
@@ -299,18 +306,25 @@ String procesarComando(String comando) {
     /* COMANDO ID */
   } else if (comando.startsWith("DVL+ID=")) {
     String ident_s = comando.substring(7);
-    guardar_en_flash("ident", ident_s);
-    ident = ident_s;
+    ident_s.trim();
+    ident_s.toUpperCase();
+    if (ident_s.length() > 0) {
+      guardar_en_flash("ident", ident_s);
+      ident = ident_s;
 
-    topic1 = "DVL/LILY-GO/" + ident;
+      topic1 = "DVL/LILY-GO/" + ident;
+      topic1.toUpperCase();
 
-    // Desconectar de MQTT para forzar una revinculacion en el main loop
-    // con el nuevo ID y nuevas subscripciones a los topicos (COMANDOS, FOTA)
-    if (mqtt.connected()) {
-      mqtt.disconnect();
+      // Desconectar de MQTT para forzar una revinculacion en el main loop
+      // con el nuevo ID y nuevas subscripciones a los topicos (COMANDOS, FOTA)
+      if (mqtt.connected()) {
+        mqtt.disconnect();
+      }
+
+      respuesta = "Rident_OK (TOPIC: " + topic1 + ")";
+    } else {
+      respuesta = "[ERR] ID invalido (no puede estar vacio)";
     }
-
-    respuesta = "Rident_OK (TOPIC: " + topic1 + ")";
 
   } else if (comando.startsWith("DVL+FOTA=")) {
     String urlFOTA = comando.substring(9);
@@ -383,6 +397,8 @@ String procesarComando(String comando) {
     preferences.begin("enables", false);
     preferences.putUInt("serial", en_serial);
     if (en_serial != 0) {
+      pinMode(SENSOR_POWER_PIN, OUTPUT);
+      digitalWrite(SENSOR_POWER_PIN, HIGH);
       en_modbus = 0;
       preferences.putUInt("modbus", 0);
       modbus_set_enabled(false);
@@ -751,6 +767,7 @@ String procesarComando(String comando) {
   } else if (comando == "DVL+EXP_RESET") {
     respuesta = ">> Reiniciando expansora...";
     Serial.println(respuesta);
+    pinMode(SENSOR_POWER_PIN, OUTPUT);
     digitalWrite(SENSOR_POWER_PIN, LOW);  // Apaga la expansora
     delay(1000);                          // Espera 1 segundo
     digitalWrite(SENSOR_POWER_PIN, HIGH); // Vuelve a encenderla
@@ -785,11 +802,6 @@ String procesarComando(String comando) {
     en_sensor = preferences.getUInt("sensor", 0);
     preferences.end();
     respuesta = "EN_SENSOR=" + String(en_sensor);
-
-  } else if (comando == "DVL+QFIL") {
-    respuesta =
-        "FIL0=" + String(filterADC[0][0]) + "," + String(filterADC[0][1]) +
-        " | FIL1=" + String(filterADC[1][0]) + "," + String(filterADC[1][1]);
 
   } else if (comando == "DVL+QEN_SERIAL") {
     preferences.begin("enables", true);

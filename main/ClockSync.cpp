@@ -5,6 +5,9 @@
 
 enum ClockSource : uint8_t { CLOCK_NONE, CLOCK_NETWORK, CLOCK_GPS, CLOCK_NTP };
 static ClockSource clockSource = CLOCK_NONE;
+static bool clockHasSync = false;
+static unsigned long clockLastSyncMs = 0;
+static const unsigned long CLOCK_PRIORITY_TTL_MS = 8UL * 60UL * 60UL * 1000UL;
 static String networkTimeLine;
 static unsigned long networkTimeReceived = 0;
 static String ntpResultLine;
@@ -58,7 +61,9 @@ static int64_t daysFromCivil(int year, unsigned month, unsigned day) {
 static bool setClockUtc(int year, int month, int day, int hour, int minute,
                         int second, ClockSource source, unsigned long receivedAt) {
   if (!validUtc(year, month, day, hour, minute, second)) return false;
-  if (source < clockSource) return true; // La red no reemplaza un GPS/NTP valido.
+  bool priorityActive = clockHasSync &&
+                        (millis() - clockLastSyncMs < CLOCK_PRIORITY_TTL_MS);
+  if (priorityActive && source < clockSource) return true; // Fuente prioritaria aun vigente.
 
   int64_t epoch = daysFromCivil(year, month, day) * 86400LL +
                   hour * 3600 + minute * 60 + second;
@@ -67,6 +72,8 @@ static bool setClockUtc(int year, int month, int day, int hour, int minute,
   tv.tv_sec = static_cast<time_t>(epoch);
   if (settimeofday(&tv, nullptr) != 0) return false;
   clockSource = source;
+  clockHasSync = true;
+  clockLastSyncMs = millis();
   const char *sourceName = source == CLOCK_NTP ? "NTP" :
                            source == CLOCK_GPS ? "GPS" : "RED";
   DVL_PRINTF("[RTC] UTC sincronizado desde %s: %04d-%02d-%02d %02d:%02d:%02d\n",

@@ -53,7 +53,7 @@ HardwareSerial SensorSerial(2); // UART2
 #define LED_PIN 2
 #define WDT_TIMEOUT 120 // segundos para que reinicie por watchdog
 
-String versionado = "V07.22.00";
+String versionado = "V07.22.01";
 
 /*VARIABLES MQTT*/
 unsigned long ledTimer = 0;
@@ -758,16 +758,15 @@ void loop() {
     DVL_PRINT("Dato sensor: ");
     DVL_PRINTLN(valorStr);
 
-    unsigned long numPkt = obtener_y_avanzar_numero_paquete();
-
     if (en_sensor == 1) {
       float valSensor = valorStr.toFloat();
       if (valSensor >= -20.0 && valSensor <= 50.0) {
         DVL_PRINT("Sensor habilitado. Enviando dato por MQTT...");
 
         String topicSensor = topic1 + "/DS18B20";
-  topicSensor.toUpperCase();
+        topicSensor.toUpperCase();
 
+        unsigned long numPkt = obtener_y_avanzar_numero_paquete();
         String jsonsensor = create_mqtt_json_sensor(
             topicSensor, ident, valorStr, printCurrentTime(), numPkt);
 
@@ -801,6 +800,7 @@ void loop() {
       String topicSerial = topic1 + "/SERIAL";
       topicSerial.toUpperCase();
 
+      unsigned long numPkt = obtener_y_avanzar_numero_paquete();
       String jsonserial = create_mqtt_json_serial(
           topicSerial, ident, sensorValues[0], sensorValues[1], sensorValues[2],
           sensorValues[3], sensorValues[4], sensorValues[5], sensorValues[6],
