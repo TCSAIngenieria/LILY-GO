@@ -22,7 +22,7 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM, actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
-| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V07.19.15` |
+| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V07.20.00` |
 | `DVL+RESET` | Ejecuta un reinicio inmediato por software del microcontrolador ESP32 (`ESP.restart()`). | `DVL+RESET` | `>> Reiniciando dispositivo...` |
 | `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (en segundos). | `DVL+STIME=60` | `TIEMPO SETEADO OK` |
 | `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=60` |
@@ -240,8 +240,8 @@ DVL+SEVT=<id>,<en>,<fuente>,<operador>,<umbral>,<ton_seg>,<accion>,<modo>
     * `HEAP`: Memoria RAM libre del sistema (en bytes, monitoreo de fuga de memoria).
     * `BTN`: Pulsador físico local en placa `IO0` (`0` = presionado, `1` = suelto por pull-up).
   * **Disparadores Programables por Fecha y Hora (4 índices):**
-    * `DT0` a `DT3` (alias aceptados: `TIME0`..`TIME3`, `DATE0`..`DATE3`): Variables horarias configurables mediante el comando `DVL+SDT=<0..3>,<fecha_hora>`. Valen `1` cuando el reloj interno sincronizado del equipo (RTC/NTP/GPRS) coincide con la programación del índice correspondiente, y `0` fuera de ese horario.
-    > **Formatos admitidos en `DVL+SDT`:**<br>• **Fecha y hora puntual:** `YYYY-MM-DD HH:MM:SS` o `YYYY-MM-DD HH:MM` (ej. `2026-11-20 14:30:00`).<br>• **Horario diario recurrente:** `HH:MM:SS` o `HH:MM` (ej. `08:00:00`, equivale a `*-*-* 08:00:00`).<br>• **Comodines por campo (`*`):** Se admite `*` en cualquier campo `YYYY`, `MM`, `DD`, `HH`, `MM`, `SS` (ej. `*-*-01 12:00:00` para el día 1 de cada mes a las 12:00 hs).<br>• **Deshabilitar índice:** `DVL+SDT=<0..3>,0` o `OFF`.
+    * `DT0` a `DT3` (alias aceptados: `TIME0`..`TIME3`, `DATE0`..`DATE3`): Variables horarias configurables mediante el comando `DVL+SDT=<0..3>,<fecha_hora>[,<tz>]`. Valen `1` cuando el reloj interno sincronizado del equipo (UTC, desplazado a la franja `<tz>` configurada) coincide con la programación del índice correspondiente, y `0` fuera de ese horario.
+    > **Formatos admitidos en `DVL+SDT`:**<br>• **Fecha y hora puntual:** `YYYY-MM-DD HH:MM:SS` o `YYYY-MM-DD HH:MM` (ej. `2026-11-20 14:30:00`).<br>• **Horario diario recurrente:** `HH:MM:SS` o `HH:MM` (ej. `08:00:00`, equivale a `*-*-* 08:00:00`).<br>• **Comodines por campo (`*`):** Se admite `*` en cualquier campo `YYYY`, `MM`, `DD`, `HH`, `MM`, `SS` (ej. `*-*-01 12:00:00` para el día 1 de cada mes a las 12:00 hs).<br>• **Franja horaria opcional (`[,<tz>]`):** Offset respecto a UTC al final separado por coma (rango `-12` a `+14`; admite enteros como `-3`, `+2`, `0`, o `HH:MM` como `-3:30`, o prefijo `UTC-3`). Si se omite, evalúa en **UTC (`0`)**. El RTC interno y los reportes MQTT continúan estrictamente en UTC.<br>• **Deshabilitar índice:** `DVL+SDT=<0..3>,0` o `OFF`.
 * **`<operador>`:** Comparación matemática: `>`, `<`, `>=`, `<=`, `==`, `!=`.
 * **`<umbral>`:** Valor numérico de comparación (ej. `11.5`, `2.80`, `1`, `0`).
 * **`<ton_seg>`:** Temporizador TON en segundos (`0` a `86400`). Tiempo continuo que la condición debe cumplirse para validar el disparo (filtra transitorios y ruidos).
@@ -260,9 +260,9 @@ DVL+SEVT=<id>,<en>,<fuente>,<operador>,<umbral>,<ton_seg>,<accion>,<modo>
 |:---|:---|:---|:---|
 | `DVL+SEVT=<id>,<en>,<src>,<op>,<th>,<ton>,<act>,<trg>` | Programa y persiste en Flash NVM una de las 4 reglas del motor de eventos (o `DVL+SEVT=<id>,0` para deshabilitar). | `DVL+SEVT=0,1,VPRIN,<,11.5,30,MQTT,ONESHOT` | `>> EVENTO EV0 CONFIGURADO OK` |
 | `DVL+QEVT=<id>` | Consulta la configuración completa de la regla `<id>` (`0` a `3`). | `DVL+QEVT=0` | `EV0=1,VPRIN,<,11.50,30,MQTT,ONESHOT` |
-| `DVL+SDT=<id>,<fecha_hora\|0>` | Configura y persiste en Flash NVM el disparador de fecha y hora `<id>` (`0` a `3`), aceptando fecha completa (`YYYY-MM-DD HH:MM:SS`), hora diaria (`HH:MM:SS`), comodines (`*`) o `0` para desactivar. | `DVL+SDT=0,2026-11-20 08:30:00`<br>`DVL+SDT=1,03:00:00` | `>> DISPARADOR DT0 CONFIGURADO OK (DT0=2026-11-20 08:30:00 (ESTADO=0))` |
-| `DVL+QDT=<id>` | Consulta la programación y el estado actual (`0` o `1`) del disparador horario `<id>` (`0` a `3`). | `DVL+QDT=0` | `DT0=2026-11-20 08:30:00 (ESTADO=0)` |
-| `DVL+QDT` | Lista la hora actual del reloj interno (`RTC`) y la programación de los 4 índices (`DT0` a `DT3`). | `DVL+QDT` | `RTC=2026-11-18 14:00:00`<br>`DT0=2026-11-20 08:30:00 (ESTADO=0)`... |
+| `DVL+SDT=<id>,<fecha_hora\|0>[,<tz>]` | Configura y persiste en Flash NVM el disparador de fecha y hora `<id>` (`0` a `3`), aceptando fecha completa (`YYYY-MM-DD HH:MM:SS`), hora diaria (`HH:MM:SS`), comodines (`*`), franja horaria opcional `,<tz>` (`-12`..`+14`, default `0` = UTC) o `0` para desactivar. | `DVL+SDT=0,09:00:00,-3`<br>`DVL+SDT=1,2026-11-20 08:30:00` | `>> DISPARADOR DT0 CONFIGURADO OK (DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0))` |
+| `DVL+QDT=<id>` | Consulta la programación, franja horaria y estado actual (`0` o `1`) del disparador horario `<id>` (`0` a `3`). | `DVL+QDT=0` | `DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0)` |
+| `DVL+QDT` | Lista la hora actual del reloj interno (`RTC` en UTC) y la programación de los 4 índices (`DT0` a `DT3`). | `DVL+QDT` | `RTC=2026-11-18 14:00:00 UTC`<br>`DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0)`... |
 | `DVL+EVT_STATUS` | Imprime por consola serial el estado en tiempo real de las 4 reglas (`EV0`..`EV3`) y de los 4 disparadores de fecha/hora (`DT0`..`DT3`). | `DVL+EVT_STATUS` | *(Ver bloque de ejemplo debajo)* |
 
 ### Ejemplos Prácticos de Automatización
@@ -275,9 +275,9 @@ DVL+SEVT=<id>,<en>,<fuente>,<operador>,<umbral>,<ton_seg>,<accion>,<modo>
    ```text
    DVL+SEVT=1,1,BLE_TEMP:D47DA699A56B,>,28.0,10,MQTT,REPEAT:300
    ```
-3. **Accionamiento Programado por Fecha y Hora (`DT0`):** Programar el índice `DT0` para ejecutarse todos los días a las `08:00:00` y activar una salida en `GPIO15` durante 20 segundos:
+3. **Accionamiento Programado por Fecha y Hora (`DT0`) con Franja Horaria:** Programar el índice `DT0` para ejecutarse todos los días a las `09:00:00` hora local de Argentina (`UTC-3`, equivalente a `12:00:00 UTC`) y activar una salida en `GPIO15` durante 20 segundos:
    ```text
-   DVL+SDT=0,08:00:00
+   DVL+SDT=0,09:00:00,-3
    DVL+SEVT=2,1,DT0,==,1,0,OUT:15:PULSE:20,ONESHOT
    ```
 4. **Corte de Energía Principal:** Si la alimentación cae por debajo de 11.5 V durante más de 30 segundos, notificar por MQTT:
@@ -293,9 +293,9 @@ EV1: HABILITADO | BLE_DOOR:F074BFF03C91 (act=1.00) == 1.00 -> CUMPLE | TON: 5/5s
 EV2: HABILITADO | DT0 (act=0.00) == 1.00 -> NO CUMPLE | TON: 0/0s | Disparado: NO | Out GPIO15=0
 EV3: DESHABILITADO
 ---------- DISPARADORES FECHA/HORA (DT) -----------
-RTC=2026-11-18 14:22:10
-DT0=*-*-* 08:00:00 (ESTADO=0)
-DT1=2026-11-20 14:30:00 (ESTADO=0)
+RTC=2026-11-18 14:22:10 UTC
+DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0)
+DT1=2026-11-20 14:30:00 (UTC, ESTADO=0)
 DT2=DESHABILITADO
 DT3=DESHABILITADO
 ===================================================

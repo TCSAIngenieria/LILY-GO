@@ -159,13 +159,13 @@ Estos comandos devuelven el estado actual de las configuraciones.
 
 | Comando | Retorna (Ejemplo) | Descripción |
 | :--- | :--- | :--- |
-| `DVL+VER` | `VERSION=V07.19.15` | Versión del firmware. |
+| `DVL+VER` | `VERSION=V07.20.00` | Versión del firmware. |
 | `DVL+QTIME` | `TIME=60` | Intervalo de publicación. |
 | `DVL+QKA` | `KEEP_ALIVE=900` | Intervalo de publicación de la trama Keep Alive (segundos). |
 | `DVL+QEVT=<id>` | `EV0=1,VPRIN,<,11.50,30,MQTT,ONESHOT` | Configuración de la regla de evento `<id>` (`0..3`). |
 | `DVL+EVT_STATUS` | *(Tabla por Serial/RESPUESTA)* | Estado en vivo de `EV0..EV3`, `DT0..DT3` y reloj `RTC`. |
-| `DVL+QDT=<id>` | `DT0=2026-11-20 08:30:00 (ESTADO=0)` | Programación y estado del disparador fecha/hora `<id>` (`0..3`). |
-| `DVL+QDT` | `RTC=...` / `DT0..DT3` | Hora `RTC` actual y listado de los 4 disparadores fecha/hora. |
+| `DVL+QDT=<id>` | `DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0)` | Programación, franja horaria y estado del disparador fecha/hora `<id>` (`0..3`). |
+| `DVL+QDT` | `RTC=... UTC` / `DT0..DT3` | Hora `RTC` actual en UTC y listado de los 4 disparadores fecha/hora. |
 | `DVL+QBAUD` | `BAUD=4800` | Velocidad compartida de UART2. |
 | `DVL+QPARITY_MODBUS` | `PARITY_MODBUS=EVEN` | Paridad Modbus guardada. |
 | `DVL+QLAT` | `LAT=-34.xxx` | Última latitud configurada. |
@@ -224,12 +224,13 @@ Permite programar hasta **4 reglas determinísticas** (`EV0`..`EV3`, evaluadas c
 - `DVL+EVT_STATUS`: Imprime el estado en vivo de `EV0..EV3`, lecturas actuales, progreso TON, salidas y bloque `DT0..DT3`.
 
 ### Configurar y Consultar Disparadores Fecha/Hora (`DVL+SDT` / `DVL+QDT`)
-- **Sintaxis:** `DVL+SDT=<0..3>,<fecha_hora|0>`
+- **Sintaxis:** `DVL+SDT=<0..3>,<fecha_hora|0>[,<tz>]`
   - Fecha y hora puntual: `YYYY-MM-DD HH:MM:SS` (o `YYYY-MM-DD HH:MM`).
   - Horario diario recurrente: `HH:MM:SS` o `HH:MM` (equivale a `*-*-* HH:MM:SS`).
   - Comodines por campo (`*`): ej. `*-*-01 12:00:00` (día 1 de cada mes).
+  - Franja horaria opcional `,<tz>`: offset respecto a UTC entre `-12` y `+14` (ej. `-3`, `+2`, `-3:30`, `UTC-3`). Si se omite, evalúa en UTC (`0`). El reloj RTC y los payloads MQTT siguen en UTC.
   - Deshabilitar índice: `DVL+SDT=<0..3>,0` (o `OFF`).
-- **Consultas:** `DVL+QDT=<0..3>` (índice individual y estado `0`/`1`) y `DVL+QDT` (reloj `RTC` actual + `DT0..DT3`).
+- **Consultas:** `DVL+QDT=<0..3>` (índice individual, franja y estado `0`/`1`) y `DVL+QDT` (reloj `RTC` actual en UTC + `DT0..DT3`).
 - **Ejemplos:**
-  - `DVL+SDT=0,08:00:00`
-  - `DVL+SDT=1,2026-11-20 14:30:00`
+  - `DVL+SDT=0,09:00:00,-3` (dispara a las 09:00 hs UTC-3 / 12:00 hs UTC)
+  - `DVL+SDT=1,2026-11-20 14:30:00` (en UTC)

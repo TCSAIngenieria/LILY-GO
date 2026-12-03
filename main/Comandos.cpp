@@ -733,7 +733,7 @@ String procesarComando(String comando) {
         respuesta = "[ERR] " + err;
       }
     } else {
-      respuesta = "[ERR] Formato incorrecto. Uso: DVL+SDT=<0..3>,<YYYY-MM-DD HH:MM:SS> (o HH:MM:SS o 0 para desactivar)";
+      respuesta = "[ERR] Formato incorrecto. Uso: DVL+SDT=<0..3>,<YYYY-MM-DD HH:MM:SS>[,<tz>] (o HH:MM:SS[,<tz>] o 0 para desactivar)";
     }
 
   } else if (comando.startsWith("DVL+QDT=")) {

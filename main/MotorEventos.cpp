@@ -332,6 +332,7 @@ static void guardarDisparadorFechaHoraNVS(int id) {
   prefEventos.putChar((p + "hr").c_str(),   dtTriggers[id].hour);
   prefEventos.putChar((p + "mi").c_str(),   dtTriggers[id].minute);
   prefEventos.putChar((p + "sc").c_str(),   dtTriggers[id].second);
+  prefEventos.putShort((p + "tz").c_str(),  dtTriggers[id].tzOffsetMin);
   prefEventos.end();
 }
 
@@ -339,13 +340,14 @@ static void cargarDisparadoresFechaHoraNVS() {
   prefEventos.begin("eventos", true);
   for (int i = 0; i < MAX_DT_TRIGGERS; i++) {
     String p = "dt_" + String(i) + "_";
-    dtTriggers[i].enabled = prefEventos.getBool((p + "en").c_str(), false);
-    dtTriggers[i].year    = prefEventos.getShort((p + "yr").c_str(), -1);
-    dtTriggers[i].month   = prefEventos.getChar((p + "mo").c_str(), -1);
-    dtTriggers[i].day     = prefEventos.getChar((p + "dy").c_str(), -1);
-    dtTriggers[i].hour    = prefEventos.getChar((p + "hr").c_str(), 0);
-    dtTriggers[i].minute  = prefEventos.getChar((p + "mi").c_str(), 0);
-    dtTriggers[i].second  = prefEventos.getChar((p + "sc").c_str(), 0);
+    dtTriggers[i].enabled     = prefEventos.getBool((p + "en").c_str(), false);
+    dtTriggers[i].year        = prefEventos.getShort((p + "yr").c_str(), -1);
+    dtTriggers[i].month       = prefEventos.getChar((p + "mo").c_str(), -1);
+    dtTriggers[i].day         = prefEventos.getChar((p + "dy").c_str(), -1);
+    dtTriggers[i].hour        = prefEventos.getChar((p + "hr").c_str(), 0);
+    dtTriggers[i].minute      = prefEventos.getChar((p + "mi").c_str(), 0);
+    dtTriggers[i].second      = prefEventos.getChar((p + "sc").c_str(), 0);
+    dtTriggers[i].tzOffsetMin = prefEventos.getShort((p + "tz").c_str(), 0);
   }
   prefEventos.end();
 }
@@ -362,8 +364,10 @@ static float evaluarDisparadorFechaHora(int id) {
     return 0.0f;
   }
 
+  // Evaluar contra el reloj desplazado a la franja horaria configurada (RTC permanece siempre en UTC)
+  time_t evalTime = now + ((time_t)dt.tzOffsetMin * 60);
   struct tm timeinfo;
-  gmtime_r(&now, &timeinfo);
+  gmtime_r(&evalTime, &timeinfo);
 
   int curYear  = timeinfo.tm_year + 1900;
   int curMonth = timeinfo.tm_mon + 1;
@@ -401,6 +405,51 @@ static bool parsearCampoFechaHora(String token, int minVal, int maxVal, int16_t 
   return true;
 }
 
+static bool parsearZonaHoraria(String token, int16_t &outMin) {
+  token.trim();
+  token.toUpperCase();
+  if (token == "Z" || token == "UTC" || token == "GMT") {
+    outMin = 0;
+    return true;
+  }
+  if (token.startsWith("UTC") || token.startsWith("GMT")) {
+    token = token.substring(3);
+    token.trim();
+  }
+  if (token.length() == 0) return false;
+
+  int sign = 1;
+  if (token[0] == '+') {
+    token = token.substring(1);
+  } else if (token[0] == '-') {
+    sign = -1;
+    token = token.substring(1);
+  }
+  if (token.length() == 0) return false;
+
+  int colonIdx = token.indexOf(':');
+  String hStr = (colonIdx != -1) ? token.substring(0, colonIdx) : token;
+  String mStr = (colonIdx != -1) ? token.substring(colonIdx + 1) : "0";
+  if (hStr.length() == 0 || mStr.length() == 0) return false;
+
+  for (unsigned int i = 0; i < hStr.length(); i++) {
+    if (!isDigit(hStr[i])) return false;
+  }
+  for (unsigned int i = 0; i < mStr.length(); i++) {
+    if (!isDigit(mStr[i])) return false;
+  }
+
+  int hours = hStr.toInt();
+  int mins  = mStr.toInt();
+  if (mins < 0 || mins > 59 || hours > 14) return false;
+
+  int totalMin = sign * (hours * 60 + mins);
+  if (totalMin < -720 || totalMin > 840) return false;
+
+  outMin = (int16_t)totalMin;
+  return true;
+}
+
 bool configurarDisparadorFechaHora(int id, const String &paramStr, String &err) {
   if (id < 0 || id >= MAX_DT_TRIGGERS) {
     err = "Indice DT fuera de rango (0-" + String(MAX_DT_TRIGGERS - 1) + ")";
@@ -416,10 +465,23 @@ bool configurarDisparadorFechaHora(int id, const String &paramStr, String &err) 
     return true;
   }
 
-  // Permitir prefijo opcional "1," (ej: DVL+SDT=0,1,2026-11-20 14:30:00)
+  // Permitir prefijo opcional "1," (ej: DVL+SDT=0,1,2026-11-20 14:30:00,-3)
   if (s.startsWith("1,")) {
     s = s.substring(2);
     s.trim();
+  }
+
+  // Franja horaria opcional al final: ",<tz>" (ej: -3, +2, -3:30, UTC-3; por defecto 0 = UTC)
+  int16_t tzMin = 0;
+  int tzComma = s.indexOf(',');
+  if (tzComma != -1) {
+    String tzPart = s.substring(tzComma + 1);
+    s = s.substring(0, tzComma);
+    s.trim();
+    if (!parsearZonaHoraria(tzPart, tzMin)) {
+      err = "Franja horaria invalida (" + tzPart + "). Use rango -12 a +14 (ej: -3, +2, -3:30, 0)";
+      return false;
+    }
   }
 
   String datePart = "";
@@ -490,13 +552,14 @@ bool configurarDisparadorFechaHora(int id, const String &paramStr, String &err) 
     return false;
   }
 
-  dtTriggers[id].enabled = true;
-  dtTriggers[id].year    = yr;
-  dtTriggers[id].month   = (int8_t)mo;
-  dtTriggers[id].day     = (int8_t)dy;
-  dtTriggers[id].hour    = (int8_t)hr;
-  dtTriggers[id].minute  = (int8_t)mi;
-  dtTriggers[id].second  = (int8_t)sc;
+  dtTriggers[id].enabled     = true;
+  dtTriggers[id].year        = yr;
+  dtTriggers[id].month       = (int8_t)mo;
+  dtTriggers[id].day         = (int8_t)dy;
+  dtTriggers[id].hour        = (int8_t)hr;
+  dtTriggers[id].minute      = (int8_t)mi;
+  dtTriggers[id].second      = (int8_t)sc;
+  dtTriggers[id].tzOffsetMin = tzMin;
 
   guardarDisparadorFechaHoraNVS(id);
   return true;
@@ -506,6 +569,18 @@ static String formatearCampo2Digitos(int val) {
   if (val < 0) return "*";
   if (val < 10) return "0" + String(val);
   return String(val);
+}
+
+static String formatearZonaHoraria(int16_t tzOffsetMin) {
+  if (tzOffsetMin == 0) return "UTC";
+  String sign = (tzOffsetMin > 0) ? "+" : "-";
+  int absMin = (tzOffsetMin < 0) ? -tzOffsetMin : tzOffsetMin;
+  int hh = absMin / 60;
+  int mm = absMin % 60;
+  if (mm == 0) {
+    return "UTC" + sign + String(hh);
+  }
+  return "UTC" + sign + String(hh) + ":" + formatearCampo2Digitos(mm);
 }
 
 String obtenerDisparadorFechaHora(int id) {
@@ -526,13 +601,13 @@ String obtenerDisparadorFechaHora(int id) {
                      formatearCampo2Digitos(dt.second);
 
   int estadoActual = (evaluarDisparadorFechaHora(id) > 0.5f) ? 1 : 0;
-  return "DT" + String(id) + "=" + fechaHora + " (ESTADO=" + String(estadoActual) + ")";
+  return "DT" + String(id) + "=" + fechaHora + " (" + formatearZonaHoraria(dt.tzOffsetMin) + ", ESTADO=" + String(estadoActual) + ")";
 }
 
 String obtenerTodosDisparadoresFechaHora() {
   String rtcNow = printCurrentTime();
   if (rtcNow.length() == 0) rtcNow = "SIN SINCRONIZAR";
-  String out = "RTC=" + rtcNow + "\n";
+  String out = "RTC=" + rtcNow + " UTC\n";
   for (int i = 0; i < MAX_DT_TRIGGERS; i++) {
     out += obtenerDisparadorFechaHora(i);
     if (i < MAX_DT_TRIGGERS - 1) out += "\n";

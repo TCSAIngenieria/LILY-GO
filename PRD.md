@@ -110,7 +110,7 @@ El dispositivo cuenta con un diseño de firmware modular habilitable bajo demand
     *   Sensores cableados: `TEMP` (DS18B20) y `S0`..`S15` (expansora serial).
     *   Sensores inalámbricos BLE Moko (con filtrado opcional por dirección MAC completa o últimos 4 caracteres hex `:<mac>`): `BLE_DOOR[:<mac>]`, `BLE_MOV[:<mac>]`, `BLE_TEMP[:<mac>]`, `BLE_HUM[:<mac>]`, `BLE_BAT[:<mac>]`.
     *   Salud ESP32: `TEMP_MCU`, `HEAP`, `BTN` (`GPIO0`).
-    *   Disparadores horarios (`DT0` a `DT3` configurables por `DVL+SDT=<0..3>,<fecha_hora|0>`): admiten fecha puntual (`YYYY-MM-DD HH:MM:SS`), horario diario (`HH:MM:SS`) y comodines (`*`).
+    *   Disparadores horarios (`DT0` a `DT3` configurables por `DVL+SDT=<0..3>,<fecha_hora|0>[,<tz>]`): admiten fecha puntual (`YYYY-MM-DD HH:MM:SS`), horario diario (`HH:MM:SS`), comodines (`*`) y franja horaria opcional `,<tz>` respecto a UTC (`-12`..`+14`, ej. `-3`, default `0` = UTC), manteniendo el RTC y MQTT en UTC.
 *   **Acciones y rearme:** `MQTT`, `OUT:<pin>:HIGH`, `OUT:<pin>:LOW`, `OUT:<pin>:PULSE:<seg>`, `CYCLE_PWR` (`GPIO23`) y `RESTART`; con modos `ONESHOT` y `REPEAT:<seg>`. Configurables mediante `DVL+SEVT`, `DVL+QEVT` y `DVL+EVT_STATUS`.
 
 ### 4.7 Sincronización de Reloj UTC (`ClockSync`)
@@ -189,7 +189,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
   "longitud": "-58.3816",
   "Tension_principal": 5.08,
   "Tension_backup": 4.208701,
-  "Version": "V07.19.15",
+  "Version": "V07.20.00",
   "reboot_count": 12,
   "conn_type": "GPRS",
   "conn_detail": "SIM7000 LTE-M",

@@ -102,12 +102,13 @@ struct EventRule {
 
 struct DateTimeTrigger {
   bool enabled;
-  int16_t year;   // -1 = comodín (*), o 2020..2099
-  int8_t  month;  // -1 = comodín (*), o 1..12
-  int8_t  day;    // -1 = comodín (*), o 1..31
-  int8_t  hour;   // -1 = comodín (*), o 0..23
-  int8_t  minute; // -1 = comodín (*), o 0..59
-  int8_t  second; // -1 = comodín (*), o 0..59
+  int16_t year;        // -1 = comodín (*), o 2020..2099
+  int8_t  month;       // -1 = comodín (*), o 1..12
+  int8_t  day;         // -1 = comodín (*), o 1..31
+  int8_t  hour;        // -1 = comodín (*), o 0..23
+  int8_t  minute;      // -1 = comodín (*), o 0..59
+  int8_t  second;      // -1 = comodín (*), o 0..59
+  int16_t tzOffsetMin; // Offset horario en minutos respecto a UTC (-720..+840, ej. -180 = UTC-3, 0 = UTC)
 };
 
 // Funciones de inicialización y ciclo
