@@ -53,7 +53,7 @@ HardwareSerial SensorSerial(2); // UART2
 #define LED_PIN 2
 #define WDT_TIMEOUT 120 // segundos para que reinicie por watchdog
 
-String versionado = "V07.21.00";
+String versionado = "V07.22.00";
 
 /*VARIABLES MQTT*/
 unsigned long ledTimer = 0;
@@ -654,14 +654,20 @@ void loop() {
         // Alimentar motor de eventos con telemetria BLE indexada por MAC
         float bTemp = (bleData.temperature != 0.0f) ? bleData.temperature : 0.0f;
         float bHum  = (bleData.humidity != 0.0f) ? bleData.humidity : 0.0f;
+        bool hasDoor = bleData.hasDoorOpen || bleData.hasDoorStatus;
+        bool hasMov  = bleData.hasMotionStatus || bleData.hasPirRaw;
         float bDoor = bleData.hasDoorOpen ? (bleData.doorOpen ? 1.0f : 0.0f) : (float)bleData.door;
         float bMov  = bleData.hasMotionStatus ? (float)bleData.motion : (bleData.hasPirRaw ? (float)bleData.pirRaw : 0.0f);
         float bBat  = (float)bleData.batteryLevel;
-        actualizarDatosBLE(bleData.mac, bTemp, bHum, bDoor, bMov, bBat);
+        actualizarDatosBLE(bleData.mac, bTemp, bHum, bDoor, bMov, bBat, hasDoor, hasMov);
 
-        // Topic for BLE: DVL/LILY-GO/<ident>/BLE/<MAC>
+        // Topic for BLE: DVL/LILY-GO/<ident>/BLE/<MAC>[/<SUBTOPICO>]
         String topicBLE = "DVL/LILY-GO/" + ident + "/BLE/" + bleData.mac;
-  topicBLE.toUpperCase();
+        String subtopicoBLE = resolverSubtopicoBLE(bleData);
+        if (subtopicoBLE.length() > 0) {
+          topicBLE += "/" + subtopicoBLE;
+        }
+        topicBLE.toUpperCase();
 
         unsigned long numPkt = obtener_y_avanzar_numero_paquete();
 

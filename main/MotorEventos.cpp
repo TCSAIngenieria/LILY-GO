@@ -45,7 +45,7 @@ static EventRule eventRules[MAX_EVENTOS];
 static DateTimeTrigger dtTriggers[MAX_DT_TRIGGERS];
 static Preferences prefEventos;
 
-void actualizarDatosBLE(const String &mac, float temp, float hum, float door, float mov, float bat) {
+void actualizarDatosBLE(const String &mac, float temp, float hum, float door, float mov, float bat, bool hasDoor, bool hasMov) {
   if (mac.length() == 0) return;
 
   String cleanMac = mac;
@@ -83,8 +83,8 @@ void actualizarDatosBLE(const String &mac, float temp, float hum, float door, fl
 
   if (temp != 0.0f) bleTable[foundIdx].temp = temp;
   if (hum != 0.0f) bleTable[foundIdx].hum = hum;
-  bleTable[foundIdx].door = door;
-  bleTable[foundIdx].mov = mov;
+  if (hasDoor) bleTable[foundIdx].door = door;
+  if (hasMov) bleTable[foundIdx].mov = mov;
   if (bat > 0.0f) bleTable[foundIdx].bat = bat;
   bleTable[foundIdx].lastSeen = millis();
   lastUpdatedBleIndex = foundIdx;

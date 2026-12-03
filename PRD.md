@@ -79,10 +79,10 @@ El dispositivo cuenta con un diseño de firmware modular habilitable bajo demand
 *   Se incluye un comando de reinicio físico de la expansora (`DVL+EXP_RESET`) mediante el pin `SENSOR_POWER_PIN`.
 
 ### 4.3 Red de Sensores Bluetooth (BLE Moko)
-*   Escaneo periódico de balizas BLE usando `NimBLE` (ventanas de 5 segundos, con intervalo de 30 segundos entre inicios).
-*   Decodificación nativa de tramas propietarias del fabricante **Moko** (modelos de sensores `L02S`, `PaPeR`, `H4Pro`).
-*   En H4 Pro, el anuncio con nombre `DVL` o `PaPeR` valida la MAC durante el escaneo aunque llegue en otro slot; solo se publica la trama de temperatura/humedad `0x70`. Las tramas `0x40`, `0x50` y `0x60` no generan otro JSON que desplace esa medicion. Si no se detecta `0x70` en ese escaneo, no hay reporte H4. MOKO Door mantiene su decodificación independiente mediante manufacturer data y trama `0x81`.
-*   Dentro de un escaneo se conserva la última lectura de cada MAC y tipo de trama: los anuncios repetidos de L02S/EA01 y H4 Pro `0x70` no producen varios reportes del mismo sensor.
+*   Escaneo periódico asíncrono (no bloqueante) de balizas BLE usando `NimBLE` (ventanas de 5 segundos, con intervalo de 30 segundos entre inicios, sincronizado por `onScanEnd` + mutex FreeRTOS).
+*   Decodificación nativa de tramas propietarias del fabricante **Moko** (modelos de sensores `L02S`, `PaPeR`, `H4Pro` y `MOKO Door`).
+*   En H4 Pro, el anuncio con nombre `DVL` o `PaPeR` queda asociado a la MAC en una caché LRU persistente de 32 dispositivos y habilita la publicación de todas sus tramas válidas (`0x40`, `0x50`, `0x60` y `0x70`). Para evitar sobreescrituras en el broker/servidor, los sensores multi-UUID resuelven el subtópico descriptivo por UUID (`DVL/LILY-GO/<ID>/BLE/<MAC>/INFO`, `/IBEACON`, `/ACCEL`, `/TH`), mientras que los mono-UUID (`EA01` y `620A`) conservan `DVL/LILY-GO/<ID>/BLE/<MAC>`.
+*   Dentro de un escaneo se conserva la última lectura de cada combinación `MAC + frameType + UUID`.
 *   En L02S con service data `EA01`, el JSON BLE incluye `door` (`0` cerrado, `1` abierto) y `door_open` (`false`/`true`) según el bit de estado recibido. Esto informa el estado en cada lectura publicada; no agrega un disparo inmediato por cambio entre escaneos.
 *   Extracción dinámica de: nivel de batería de los tags, temperatura, humedad relativa, estado de movimiento, aceleración en 3 ejes (X, Y, Z) e información de proximidad (UUID/Major/Minor).
 
@@ -185,7 +185,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
   "longitud": "-58.3816",
   "Tension_principal": 5.08,
   "Tension_backup": 4.208701,
-  "Version": "V07.21.00",
+  "Version": "V07.22.00",
   "reboot_count": 12,
   "conn_type": "GPRS",
   "conn_detail": "SIM7000 LTE-M",

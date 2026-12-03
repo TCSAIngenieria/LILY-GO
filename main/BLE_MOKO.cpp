@@ -834,3 +834,15 @@ std::vector<MokoSensorData> BLEMokoScanner::getLatestData() {
 }
 
 bool BLEMokoScanner::hasNewData() { return newDataAvailable; }
+
+String resolverSubtopicoBLE(const MokoSensorData &data) {
+  String uuidUpper = data.uuid;
+  uuidUpper.trim();
+  uuidUpper.toUpperCase();
+
+  if (data.frameType == 0x40 || uuidUpper == "40") return "INFO";
+  if (data.frameType == 0x50 || uuidUpper == "50") return "IBEACON";
+  if (data.frameType == 0x60 || uuidUpper == "60") return "ACCEL";
+  if (data.frameType == 0x70 || uuidUpper == "70") return "TH";
+  return "";
+}

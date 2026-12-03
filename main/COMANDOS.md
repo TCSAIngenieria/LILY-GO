@@ -22,7 +22,7 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM, actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
-| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V07.21.00` |
+| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V07.22.00` |
 | `DVL+RESET` | Ejecuta un reinicio inmediato por software del microcontrolador ESP32 (`ESP.restart()`). | `DVL+RESET` | `>> Reiniciando dispositivo...` |
 | `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (en segundos). | `DVL+STIME=60` | `TIEMPO SETEADO OK` |
 | `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=60` |
@@ -114,7 +114,7 @@ Si llegan varios anuncios de la misma MAC y tipo durante ese escaneo, se publica
 |:---|:---|:---|:---|
 | `DVL+EN_SENSOR=<1\|0>` | Habilita (`1`) o deshabilita (`0`) la lectura periódica del sensor de temperatura OneWire (`DS18B20`), publicado bajo el subtópico `/DS18B20`. | `DVL+EN_SENSOR=1` | `>> HABILITADO LECTURA SENSOR` |
 | `DVL+QEN_SENSOR` | Consulta el estado de habilitación del sensor DS18B20. | `DVL+QEN_SENSOR` | `EN_SENSOR=1` |
-| `DVL+EN_BLE=<1\|0>` | Habilita (`1`) o deshabilita (`0`) el escaneo BLE asíncrono para sensores **MOKO** (compatible con filtros de nombre `DVL` y `PaPeR`, caché LRU y tramas H4 Pro `0x40`/`0x50`/`0x60`/`0x70`). Convive simultáneamente con `EN_SENSOR`, `EN_SERIAL` y `EN_MODBUS`. Publica en `/BLE/<MAC>`. | `DVL+EN_BLE=1` | `>> HABILITADO BLE` |
+| `DVL+EN_BLE=<1\|0>` | Habilita (`1`) o deshabilita (`0`) el escaneo BLE asíncrono para sensores **MOKO** (filtros de nombre `DVL`/`PaPeR`, caché LRU de 32 MACs). Convive simultáneamente con `EN_SENSOR`, `EN_SERIAL` y `EN_MODBUS`. Publica en `/BLE/<MAC>` (mono-UUID `EA01`/`620A`) y en `/BLE/<MAC>/<INFO\|IBEACON\|ACCEL\|TH>` para sensores multi-UUID H4 Pro (`0x40`/`0x50`/`0x60`/`0x70`). | `DVL+EN_BLE=1` | `>> HABILITADO BLE` |
 | `DVL+QEN_BLE` | Consulta si el escáner BLE se encuentra activo. | `DVL+QEN_BLE` | `EN_BLE=1` |
 | `DVL+EN_SERIAL=<modo>` | Configura el modo del puerto serie secundario `UART2` (`RX=GPIO32`, `TX=GPIO33`). Al activarse (`1` o `2`), deshabilita `EN_MODBUS` por exclusión mutua:<br>• `0`: Deshabilitado.<br>• `1`: Lectura de placa expansora (`S0..S15`), publicada en `/SERIAL`.<br>• `2`: **Bridge Serial Bidireccional** (recibe JSONs de un nodo satélite por UART2, los retransmite a MQTT y devuelve hora epoch + comandos pendientes). | `DVL+EN_SERIAL=1` | `>> HABILITADO LECTURA SERIAL (EN_MODBUS=0)` |
 | `DVL+QEN_SERIAL` | Consulta el modo configurado en el puerto serial secundario (`0`, `1` o `2`). | `DVL+QEN_SERIAL` | `EN_SERIAL=1` |

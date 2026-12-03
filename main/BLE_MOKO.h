@@ -75,4 +75,6 @@ private:
   unsigned long _scanStartTime;
 };
 
+String resolverSubtopicoBLE(const MokoSensorData &data);
+
 #endif

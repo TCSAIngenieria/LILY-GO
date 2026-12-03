@@ -116,7 +116,7 @@ void initMotorEventos();
 void procesarMotorEventos(float vPrin, float vBack, float adc0, float adc1);
 
 // Actualización de datos de balizas BLE
-void actualizarDatosBLE(const String &mac, float temp, float hum, float door, float mov, float bat);
+void actualizarDatosBLE(const String &mac, float temp, float hum, float door, float mov, float bat, bool hasDoor = true, bool hasMov = true);
 
 // Configuración y consulta de disparadores por Fecha y Hora (DT0 a DT3)
 bool configurarDisparadorFechaHora(int id, const String &paramStr, String &err);
