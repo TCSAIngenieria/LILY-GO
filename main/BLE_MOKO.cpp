@@ -10,7 +10,21 @@
 static std::vector<MokoSensorData> _tempDataList;
 static std::vector<MokoSensorData> _h4DataList;
 static std::vector<std::pair<String, String>> _namedDevices;
+static const size_t MAX_NAMED_DEVICES = 32;
 static bool _foundDevice = false;
+
+static void rememberNamedDevice(const String &cleanMac, const String &name) {
+  for (auto it = _namedDevices.begin(); it != _namedDevices.end(); ++it) {
+    if (it->first == cleanMac) {
+      _namedDevices.erase(it);
+      break;
+    }
+  }
+  if (_namedDevices.size() >= MAX_NAMED_DEVICES) {
+    _namedDevices.erase(_namedDevices.begin());
+  }
+  _namedDevices.emplace_back(cleanMac, name);
+}
 
 static SemaphoreHandle_t _bleMutex = nullptr;
 static volatile bool _acceptResults = false;
@@ -167,18 +181,7 @@ private:
                  (advertisedDevice->getName().find("DVL") != std::string::npos ||
                   advertisedDevice->getName().find("PaPeR") != std::string::npos);
     if (named) {
-      bool known = false;
-      for (auto &device : _namedDevices) {
-        if (device.first == cleanMac) {
-          device.second = advertisedDevice->getName().c_str();
-          known = true;
-          break;
-        }
-      }
-      if (!known) {
-        _namedDevices.emplace_back(cleanMac,
-                                   String(advertisedDevice->getName().c_str()));
-      }
+      rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
 
       // MOKO Door usa manufacturer data; darle prioridad sobre los slots FEAB.
       MokoSensorData doorData;
@@ -489,9 +492,11 @@ private:
         }
       }
 
-      // Solo 0x70 contiene temperatura y humedad; el nombre de otros slots
-      // ya quedo asociado a esta MAC para validar el reporte al cerrar el scan.
-      if (h4Data.frameType == 0x70 && h4Data.valid) {
+      // Guardar toda trama H4 Pro valida (0x40, 0x50, 0x60, 0x70); el nombre
+      // asociado en cache valida el reporte por MAC al cerrar el scan.
+      if (h4Data.valid &&
+          (h4Data.frameType == 0x40 || h4Data.frameType == 0x50 ||
+           h4Data.frameType == 0x60 || h4Data.frameType == 0x70)) {
         storeLatest(_h4DataList, h4Data);
       }
       DVL_PRINTLN("================================================");
@@ -716,7 +721,6 @@ void BLEMokoScanner::loop() {
       _scanResultCount = 0;
       _tempDataList.clear();
       _h4DataList.clear();
-      _namedDevices.clear();
       _acceptResults = (pBLEScan != nullptr);
       if (_bleMutex != nullptr) {
         xSemaphoreGive(_bleMutex);

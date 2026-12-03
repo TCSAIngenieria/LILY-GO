@@ -430,18 +430,12 @@ String procesarComando(String comando) {
 
     preferences.begin("enables", false);
     preferences.putUInt("ble", en_ble);
+    preferences.end();
     if (en_ble == 1) {
-      en_sensor = 0;
-      en_serial = 0;
-      en_modbus = 0;
-      preferences.putUInt("sensor", 0);
-      preferences.putUInt("serial", 0);
-      preferences.putUInt("modbus", 0);
       respuesta = ">> HABILITADO BLE";
     } else {
       respuesta = ">> DESHABILITADO BLE";
     }
-    preferences.end();
   }
 
   /*comando para habilitar o deshabilitar ADC*/

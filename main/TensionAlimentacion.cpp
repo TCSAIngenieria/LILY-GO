@@ -31,6 +31,11 @@ void initTensionAlimentacion() {
 
 // Lectura de voltaje de alimentacion backup
 float leer_tension_backup() {
+  // GPIO36 mide SOLAR_IN; con alimentacion principal (> 4.5 V) no se puede medir la pila en GPIO35.
+  if (leer_tension_principal() > 4.5f) {
+    return 4.208701f;
+  }
+
   float raw = readVoltageTensionAlimentacion(PIN_TENSION_BACKUP);
   float voltage = aplicarCalibracionTensionAlimentacion(
       raw, FACTOR_TENSION_BACKUP, OFFSET_TENSION_BACKUP);

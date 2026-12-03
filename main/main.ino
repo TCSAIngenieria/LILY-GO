@@ -53,7 +53,7 @@ HardwareSerial SensorSerial(2); // UART2
 #define LED_PIN 2
 #define WDT_TIMEOUT 120 // segundos para que reinicie por watchdog
 
-String versionado = "V07.20.02";
+String versionado = "V07.21.00";
 
 /*VARIABLES MQTT*/
 unsigned long ledTimer = 0;
@@ -241,12 +241,8 @@ void setup() {
 
   /*CONFIGURACION WIFI*/
   preferences.begin("wifi", true);
-  // ssid = preferences.getString("ssid", "Flash-PaPeR");
-  // password = preferences.getString("password", "Ayanami84");
-  ssid = preferences.getString("ssid", "TCSA Invitados");
-  password = preferences.getString("password", "TCinvitados");
-  // ssid = preferences.getString("ssid", "TCSA");
-  // password = preferences.getString("password", "ccreto3236TAM");
+  ssid = preferences.getString("ssid", "");
+  password = preferences.getString("password", "");
   preferences.end();
   if (forceAP) {
     Serial.println("\n===============================================");
@@ -288,6 +284,8 @@ void setup() {
   if (en_modbus) {
     modbus_set_enabled(true);
     en_serial = 0; // Exclusión mutua
+  } else {
+    modbus_set_enabled(false);
   }
 
   if (en_serial) {

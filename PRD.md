@@ -185,7 +185,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
   "longitud": "-58.3816",
   "Tension_principal": 5.08,
   "Tension_backup": 4.208701,
-  "Version": "V07.20.02",
+  "Version": "V07.21.00",
   "reboot_count": 12,
   "conn_type": "GPRS",
   "conn_detail": "SIM7000 LTE-M",
@@ -198,12 +198,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
 }
 ```
 
-Solo en el JSON keep alive, `Tension_principal` es la
-lectura de `GPIO36/SOLAR_IN`. Si supera `4.5 V`, `Tension_backup` se publica
-como `4.208701 V` simulado porque no puede medirse la pila por `GPIO35/VVBAT`
-en esa condición; de lo contrario se publica la lectura real de `GPIO35`.
-Los JSON DS18B20, SERIAL, MODBUS, BLE y ADC no incluyen estas tensiones. Los paquetes ya guardados
-conservan el valor que tenían al generarse.
+Solo en el JSON keep alive se incluyen `Tension_principal` (`GPIO36/SOLAR_IN`), `Tension_backup` y `Version`. Si `Tension_principal` supera `4.5 V`, `leer_tension_backup()` devuelve `4.208701 V` de forma unificada tanto para `keep-alive` como para `VBACK` del Motor de Eventos y `DVL+EVT_STATUS`, porque en esa condición no puede medirse la pila por `GPIO35/VVBAT`; de lo contrario se usa la lectura real de `GPIO35`. Los JSON `DS18B20`, `SERIAL`, `MODBUS`, `BLE` y `/ADC` omiten tensiones y versión. Los paquetes ya guardados conservan el valor que tenían al generarse.
 
 ### 5.4 Payload de Eventos (Micro-PLC)
 Transmitido de inmediato al cumplirse la condición y temporizador TON de alguna regla (`EV0..EV3`) bajo el tópico `DVL/LILY-GO/<ID_LILY>/EVENTOS` (o encolado en Flash SPIFFS si no hay conexión MQTT):

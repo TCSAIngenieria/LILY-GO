@@ -36,7 +36,7 @@ Este documento detalla todos los comandos disponibles en el sistema, su sintaxis
 | `DVL+EN_SENSOR` | Habilita la lectura del sensor principal. | `DVL+EN_SENSOR` |
 | `DVL+EN_SERIAL=<0\|1\|2>` | Configura UART2: 0 deshabilitado, 1 lectura normal y 2 bridge/retransmisión. Los modos activos deshabilitan Modbus. | `DVL+EN_SERIAL=1` |
 | `DVL+EN_MODBUS=<1\|0>` | Habilita (`1`) o deshabilita (`0`) la funcionalidad Modbus. Al habilitar, deshabilita `EN_SERIAL`. | `DVL+EN_MODBUS=1` |
-| `DVL+EN_BLE=<1\|0>` | Habilita (`1`) o deshabilita (`0`) el escaneo y publicacion de sensores BLE. Al habilitar, deshabilita sensor, serial y Modbus. | `DVL+EN_BLE=1` |
+| `DVL+EN_BLE=<1\|0>` | Habilita (`1`) o deshabilita (`0`) el escaneo y publicación de sensores BLE (convive con `EN_SENSOR`, `EN_SERIAL` y `EN_MODBUS`). | `DVL+EN_BLE=1` |
 
 ### Actualización FOTA
 
@@ -158,7 +158,7 @@ Estos comandos devuelven el estado actual de las configuraciones.
 
 | Comando | Retorna (Ejemplo) | Descripción |
 | :--- | :--- | :--- |
-| `DVL+VER` | `VERSION=V07.20.02` | Versión del firmware. |
+| `DVL+VER` | `VERSION=V07.21.00` | Versión del firmware. |
 | `DVL+QTIME` | `TIME=60` | Intervalo de publicación. |
 | `DVL+QKA` | `KEEP_ALIVE=900` | Intervalo de publicación de la trama Keep Alive (segundos). |
 | `DVL+QEVT=<id>` | `EV0=1,VPRIN,<,11.50,30,MQTT,ONESHOT` | Configuración de la regla de evento `<id>` (`0..3`). |

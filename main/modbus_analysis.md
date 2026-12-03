@@ -182,7 +182,7 @@ La trama Modbus RTU que saldrá por UART2 será:
 
 Cuando llega el intervalo de publicación (`publishInterval`) y `en_modbus == 1`, el `main.ino` llama a [create_mqtt_json_modbus()](MQTT.cpp).
 
-Con MQTT conectado, el reporte periódico Modbus se publica directamente; sin conexión se guarda en la cola flash existente. El `while` de descarga histórica sigue sin cambios y bloquea temporalmente las consultas Modbus.
+Con MQTT conectado, el reporte periódico Modbus se publica directamente; sin conexión se guarda en la cola flash existente. La descarga histórica se procesa por lotes (máximo 5 paquetes por iteración de `loop()`) intercalando `mqtt.loop()` para no bloquear las consultas ni disparar el Watchdog.
 
 **El JSON resultante tiene esta estructura:**
 ```json
@@ -198,8 +198,6 @@ Con MQTT conectado, el reporte periódico Modbus se publica directamente; sin co
   "date": "2026-04-06 11:00:00",
   "latitud": "-34.603700",
   "longitud": "-58.381600",
-  "Tension_backup": 4.15,
-  "Tension_principal": 12.3,
   "index": 42
 }
 ```
