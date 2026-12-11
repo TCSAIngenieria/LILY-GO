@@ -53,7 +53,7 @@ HardwareSerial SensorSerial(2); // UART2
 #define LED_PIN 2
 #define WDT_TIMEOUT 120 // segundos para que reinicie por watchdog
 
-String versionado = "V07.22.01";
+String versionado = "V07.23.00";
 
 /*VARIABLES MQTT*/
 unsigned long ledTimer = 0;
@@ -197,6 +197,8 @@ void setup() {
 
   preferences.begin("enables", true);
   modemDebugLevel = (uint8_t)preferences.getUInt("modem_dbg", 0);
+  bleDebugLevel = (uint8_t)preferences.getUInt("ble_dbg", 0);
+  if (bleDebugLevel > 2) bleDebugLevel = 0;
   modemTechMode = (uint8_t)preferences.getUInt("modem_tech", 0);
   preferences.end();
   forceModemTechReconfig();
@@ -643,24 +645,30 @@ void loop() {
     }
   }
 
-  if (en_ble) {
-    bleScanner.loop();
-
-    if (bleScanner.hasNewData()) {
-      DVL_PRINTLN("Detectados nuevos datos BLE, preparando envio MQTT...");
-      std::vector<MokoSensorData> bleDataList = bleScanner.getLatestData();
-
-      for (const auto &bleData : bleDataList) {
-        // Alimentar motor de eventos con telemetria BLE indexada por MAC
-        float bTemp = (bleData.temperature != 0.0f) ? bleData.temperature : 0.0f;
-        float bHum  = (bleData.humidity != 0.0f) ? bleData.humidity : 0.0f;
-        bool hasDoor = bleData.hasDoorOpen || bleData.hasDoorStatus;
-        bool hasMov  = bleData.hasMotionStatus || bleData.hasPirRaw;
-        float bDoor = bleData.hasDoorOpen ? (bleData.doorOpen ? 1.0f : 0.0f) : (float)bleData.door;
-        float bMov  = bleData.hasMotionStatus ? (float)bleData.motion : (bleData.hasPirRaw ? (float)bleData.pirRaw : 0.0f);
-        float bBat  = (float)bleData.batteryLevel;
-        actualizarDatosBLE(bleData.mac, bTemp, bHum, bDoor, bMov, bBat, hasDoor, hasMov);
-
+  bleScanner.loop(); // Tambien atiende EN_BLE=0 para detener y limpiar.
+  {
+    static std::vector<MokoSensorData> blePeriodData;
+    static unsigned long lastBlePublish = 0;
+    static unsigned long lastBleDebugLog = 0;
+    if (!en_ble) {
+      blePeriodData.clear();
+      lastBlePublish = lastBleDebugLog = 0;
+    } else {
+      const unsigned long bleNow = millis();
+      if (lastBlePublish == 0) lastBlePublish = bleNow;
+      auto storePeriodReading = [&](const MokoSensorData &data) {
+        for (auto &existing : blePeriodData) {
+          if (existing.mac == data.mac && existing.frameType == data.frameType &&
+              existing.uuid == data.uuid) {
+            // Una transicion mas nueva puede llegar antes que el cierre del scan.
+            if ((int32_t)((uint32_t)data.lastUpdate - (uint32_t)existing.lastUpdate) >= 0)
+              existing = data;
+            return;
+          }
+        }
+        blePeriodData.push_back(data);
+      };
+      auto publishBleData = [&](const MokoSensorData &bleData, const String &date) {
         // Topic for BLE: DVL/LILY-GO/<ident>/BLE/<MAC>[/<SUBTOPICO>]
         String topicBLE = "DVL/LILY-GO/" + ident + "/BLE/" + bleData.mac;
         String subtopicoBLE = resolverSubtopicoBLE(bleData);
@@ -672,8 +680,13 @@ void loop() {
         unsigned long numPkt = obtener_y_avanzar_numero_paquete();
 
         String jsonBLE = create_mqtt_json_ble(
-            topicBLE, ident, printCurrentTime(), bleData, ultimaLat, ultimaLon,
+            topicBLE, ident, date, bleData, ultimaLat, ultimaLon,
             leer_tension_backup(), leer_tension_principal(), numPkt);
+
+        if (jsonBLE.length() == 0) {
+          DVL_PRINTLN("Se omite envio BLE: JSON sin memoria.");
+          return;
+        }
 
         if (mqtt.connected()) {
           if (publish_mqtt_json(topicBLE, jsonBLE)) {
@@ -685,6 +698,62 @@ void loop() {
           flash_save_packet(jsonBLE.c_str());
           DVL_PRINTLN("MQTT desconectado. Datos BLE guardados en flash.");
         }
+      };
+
+      if (bleScanner.hasNewData()) {
+        std::vector<MokoSensorData> bleDataList = bleScanner.getLatestData();
+        for (const auto &bleData : bleDataList) {
+        // Alimentar motor de eventos con telemetria BLE indexada por MAC
+        float bTemp = (bleData.temperature != 0.0f) ? bleData.temperature : 0.0f;
+        float bHum  = (bleData.humidity != 0.0f) ? bleData.humidity : 0.0f;
+        bool hasDoor = bleData.hasDoorOpen || bleData.hasDoorStatus;
+        bool hasMov  = bleData.hasMotionStatus || bleData.hasPirRaw;
+        float bDoor = bleData.hasDoorOpen ? (bleData.doorOpen ? 1.0f : 0.0f) : (float)bleData.door;
+        float bMov  = bleData.hasMotionStatus ? (float)bleData.motion : (bleData.hasPirRaw ? (float)bleData.pirRaw : 0.0f);
+        // La API existente ignora bat=0: no hay porcentaje local de bateria BLE.
+        actualizarDatosBLE(bleData.mac, bTemp, bHum, bDoor, bMov, 0.0f, hasDoor, hasMov);
+          storePeriodReading(bleData);
+        }
+
+        // Diagnostico del stash: una linea por MAC de esta ventana cada 15 s.
+        if (bleDebugLevel == 0) lastBleDebugLog = 0;
+        if (bleDebugLevel >= 1 && (lastBleDebugLog == 0 ||
+                                  bleNow - lastBleDebugLog >= 15000UL)) {
+          for (size_t i = 0; i < bleDataList.size(); ++i) {
+            const auto &data = bleDataList[i];
+            bool first = true;
+            for (size_t j = 0; j < i; ++j)
+              if (bleDataList[j].mac == data.mac) { first = false; break; }
+            if (!first) continue;
+            const char *protocol = data.uuid == "EA01" ? "EA01" :
+                                   data.uuid == "620A" ? "620A" :
+                                   (data.frameType >= 0x40 && data.frameType <= 0x70)
+                                       ? "FEAB/H4" : "NO_IDENTIFICADO";
+            const char *name = data.name.length() ? data.name.c_str() : "(sin nombre)";
+            if (data.batteryMv > 0 && data.batteryMv != UINT16_MAX) {
+              DVL_PRINTF("[BLE OK] name=%s MAC=%s servicio=%s RSSI=%d battery_mv=%u\n",
+                         name, data.mac.c_str(), protocol, data.rssi, (unsigned)data.batteryMv);
+            } else {
+              DVL_PRINTF("[BLE OK] name=%s MAC=%s servicio=%s RSSI=%d battery_mv=n/d\n",
+                         name, data.mac.c_str(), protocol, data.rssi);
+            }
+          }
+          if (!bleDataList.empty()) lastBleDebugLog = bleNow;
+        }
+      }
+
+      // Publicaciones de puerta independientes del motor de eventos.
+      // Como en el stash: conservar solo el ultimo cambio pendiente por sensor/tipo.
+      const auto doorChanges = bleScanner.getDoorChanges();
+      for (const auto &data : doorChanges) {
+        publishBleData(data, printCurrentTime());
+        storePeriodReading(data);
+      }
+
+      if (publishInterval > 0 && bleNow - lastBlePublish >= publishInterval * 1000UL) {
+        for (const auto &data : blePeriodData) publishBleData(data, printCurrentTime());
+        blePeriodData.clear();
+        lastBlePublish = bleNow;
       }
     }
   }

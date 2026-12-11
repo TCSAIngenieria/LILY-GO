@@ -79,12 +79,50 @@ El dispositivo cuenta con un diseño de firmware modular habilitable bajo demand
 *   Se incluye un comando de reinicio físico de la expansora (`DVL+EXP_RESET`) mediante el pin `SENSOR_POWER_PIN`.
 
 ### 4.3 Red de Sensores Bluetooth (BLE Moko)
-*   Escaneo periódico asíncrono (no bloqueante) de balizas BLE usando `NimBLE` (ventanas de 5 segundos, con intervalo de 30 segundos entre inicios, sincronizado por `onScanEnd` + mutex FreeRTOS).
+*   V07.23.00: escaneo asíncrono de balizas BLE con ventanas consecutivas de 5 segundos. `onScanEnd` avisa al loop, que consolida las lecturas y solicita la siguiente ventana. Se mantienen escaneo activo, intervalo de 100 ms y escucha de 99 ms; WiFi/BLE comparten la radio, sin garantía de recepción continua. Se conserva el timeout de fin de escaneo y la espera de 30 s tras un fallo de arranque de Develoment, sin agregar recuperación nueva.
 *   Decodificación nativa de tramas propietarias del fabricante **Moko** (modelos de sensores `L02S`, `PaPeR`, `H4Pro` y `MOKO Door`).
-*   En H4 Pro, el anuncio con nombre `DVL` o `PaPeR` queda asociado a la MAC en una caché LRU persistente de 32 dispositivos y habilita la publicación de todas sus tramas válidas (`0x40`, `0x50`, `0x60` y `0x70`). Para evitar sobreescrituras en el broker/servidor, los sensores multi-UUID resuelven el subtópico descriptivo por UUID (`DVL/LILY-GO/<ID>/BLE/<MAC>/INFO`, `/IBEACON`, `/ACCEL`, `/TH`), mientras que los mono-UUID (`EA01` y `620A`) conservan `DVL/LILY-GO/<ID>/BLE/<MAC>`.
-*   Dentro de un escaneo se conserva la última lectura de cada combinación `MAC + frameType + UUID`.
-*   En L02S con service data `EA01`, el JSON BLE incluye `door` (`0` cerrado, `1` abierto) y `door_open` (`false`/`true`) según el bit de estado recibido. Esto informa el estado en cada lectura publicada; no agrega un disparo inmediato por cambio entre escaneos.
-*   Extracción dinámica de: nivel de batería de los tags, temperatura, humedad relativa, estado de movimiento, aceleración en 3 ejes (X, Y, Z) e información de proximidad (UUID/Major/Minor).
+*   En H4 Pro, el anuncio cuyo nombre contiene `DVL`, `PaPeR` o `MK` queda asociado a la MAC en una caché LRU persistente de 32 dispositivos y habilita la publicación de todas sus tramas válidas (`0x40`, `0x50`, `0x60` y `0x70`). Para evitar sobreescrituras en el broker/servidor, los sensores multi-UUID resuelven el subtópico descriptivo por UUID (`DVL/LILY-GO/<ID>/BLE/<MAC>/INFO`, `/IBEACON`, `/ACCEL`, `/TH`), mientras que los mono-UUID (`EA01` y `620A`) conservan `DVL/LILY-GO/<ID>/BLE/<MAC>`.
+*   La telemetría BLE conserva en RAM la última lectura de cada combinación `MAC + frameType + UUID` recibida por el loop durante el período. Publica al cumplirse `DVL+STIME` y limpia la lista del período: una lectura de la primera ventana se conserva hasta el envío aunque el sensor no reaparezca; un período sin nuevas lecturas no repite el anterior. No se calculan promedios ni se acumulan todas las muestras.
+*   Para cualquier parser con puerta válida (actualmente EA01 y MOKO Door 620A), la primera lectura establece una referencia por MAC sin publicación inmediata. Las siguientes transiciones se publican sin esperar STIME; el reporte periódico también incluye el estado de puerta. El JSON conserva `door` (`0` cerrado, `1` abierto) y `door_open` (`false`/`true`).
+*   Como en el stash, se conserva solo el último cambio pendiente por MAC/tipo/UUID hasta que lo procesa el loop; no hay FIFO de transiciones. La primera lectura establece referencia sin envío inmediato. Si se reciben apertura y cierre antes de procesarlos, el cierre reemplaza la apertura pendiente. Deshabilitar BLE limpia cambios, referencias y telemetría pendiente.
+*   El loop publica los últimos cambios pendientes y atiende STIME de forma independiente. Un cambio y el vencimiento de STIME pueden generar dos reportes: uno de cambio y otro periódico.
+*   Tanto en cambios de puerta como en reportes periódicos, `date` corresponde al armado del JSON. MQTT/JSON/Flash se ejecutan desde el loop. Sin MQTT, se usa la cola Flash existente. Este mecanismo no garantiza conservar transiciones intermedias ni recibir todos los anuncios o entregar MQTT ante fallos de transporte; el filtro de duplicados de radio se conserva.
+*   `DVL+DBG_BLE=0/1/2` y `DVL+QDBG_BLE` controlan diagnóstico persistido en NVM: 0 apagado salvo errores, 1 muestra una línea por MAC aceptada de una ventana cada 15 s, 2 agrega BLE visibles por MAC/ventana sin tope de MAC. EA01 conserva `battery_mv`; el parser tentativo de manufacturer data de 7 bytes queda deshabilitado como en el stash.
+*   No se modifica `MotorEventos` ni sus reglas, temporizadores o tratamiento de lecturas. Su llamada existente recibe la última lectura por MAC/tipo/UUID al cerrar cada escaneo, independientemente de STIME; las publicaciones por cambio no alimentan una ruta nueva de eventos. Las ventanas consecutivas aumentan la frecuencia de esas lecturas.
+*   Extracción dinámica de: tensión de batería de los tags en mV, temperatura, humedad relativa, estado de movimiento, aceleración en 3 ejes (X, Y, Z) e información de proximidad (UUID/Major/Minor).
+
+### 4.3.1 Batería BLE: tensión original para cálculo en plataforma
+
+La Lily extrae y publica `battery_mv` en EA01/LS02, FEAB/H4 (tramas
+0x40/0x60/0x70) y Manufacturer 620A/Door. Se conserva el valor original del
+anuncio, sin curvas, porcentajes, compensaciones ni límites por química.
+Si la tensión representa un conjunto de pilas, se publica la tensión del conjunto.
+El servicio BLE no se usa para asumir la química, cantidad o formato de las pilas.
+La plataforma asocia cada sensor a sus pilas y calcula el porcentaje.
+
+El JSON BLE deja de publicar `% bat` y `battery_valid`. `battery_mv` se publica
+si es distinto de 0 y `0xFFFF`; si la trama no informa tensión se omite. H4 0x50
+no informa ni hereda batería de otras tramas. Ejemplos: 2982, 2996, 3100 y
+3608 mV se publican tal como llegan, sin descartarlos por superar un perfil.
+No se inventa un valor cuando no hay tensión. Un anuncio configurado para
+entregar porcentaje en lugar de mV requiere identificar y adaptar ese modo;
+el parser actual espera tensión en los campos de batería soportados.
+
+Se eliminan del firmware los perfiles, tablas, interpolación, estimación y
+campos internos `batteryLevel`/`batteryValid`. Esta decisión forma parte de
+V07.23.00 local, aún sin publicar. Se conservan escaneo, STIME, publicaciones por
+cambio de puerta y el resto del comportamiento BLE.
+
+**Integración con eventos:** `MotorEventos.cpp/.h`, firmas y unidades no cambian.
+La llamada BLE conserva temperatura, humedad, puerta y movimiento; para el
+argumento histórico de batería pasa 0, que la función existente ignora como
+actualización (`bat > 0`). Ese argumento no representa una batería real al 0 %.
+`BLE_BAT` sigue definido por compatibilidad, pero ya no recibe porcentaje de
+los sensores. El motor no tiene un indicador de ausencia para ese campo: una
+entrada nueva conserva el valor inicial 0, que una regla podría evaluar.
+Las reglas locales que usen `BLE_BAT` deben revisarse con el autor del motor;
+los cálculos y alertas de batería se trasladan a la plataforma. No se sustituyen
+porcentajes por mV en una regla existente ni se altera el desarrollo de eventos.
 
 ### 4.4 Canal de Telemetría Modbus RTU
 *   Implementación de comandos Modbus Master sobre el puerto serial secundario.
@@ -185,7 +223,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
   "longitud": "-58.3816",
   "Tension_principal": 5.08,
   "Tension_backup": 4.208701,
-  "Version": "V07.22.01",
+  "Version": "V07.23.00",
   "reboot_count": 12,
   "conn_type": "GPRS",
   "conn_detail": "SIM7000 LTE-M",

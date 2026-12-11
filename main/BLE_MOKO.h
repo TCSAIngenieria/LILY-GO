@@ -8,7 +8,13 @@
 #include <NimBLEDevice.h>
 #include <NimBLEScan.h>
 #include <NimBLEUtils.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <atomic>
 #include <vector>
+#include <utility>
+
+extern uint8_t bleDebugLevel; // 0=apagado, 1=sensores aceptados, 2=visibles
 
 struct MokoSensorData {
   bool valid = false;
@@ -17,9 +23,7 @@ struct MokoSensorData {
   int rssi = 0;
   float temperature = 0.0;
   float humidity = 0.0;
-  int batteryLevel = 0;
-  uint16_t batteryMv = 0;
-  bool batteryValid = false;
+  uint16_t batteryMv = 0; // mV originales del anuncio; conjunto completo en H4.
   int rangingData = 0;
   int advInterval = 0;
   int deviceType = 0;
@@ -59,19 +63,26 @@ public:
   void begin();
   void loop();
   std::vector<MokoSensorData> getLatestData();
+  std::vector<MokoSensorData> getDoorChanges();
   bool hasNewData();
 
 private:
   NimBLEScan *pBLEScan;
   std::vector<MokoSensorData> latestData;
+  std::vector<MokoSensorData> doorChanges;
+  std::vector<std::pair<String, bool>> doorStates;
+  SemaphoreHandle_t dataMutex;
   bool newDataAvailable;
+  std::atomic<bool> scanEnabled;
   unsigned long lastScanTime;
-  const unsigned long SCAN_INTERVAL = 30000; // Scan every 30 seconds
-  const int SCAN_DURATION = 5;               // Scan for 5 seconds
+  const unsigned long SCAN_INTERVAL = 0; // Escaneos consecutivos de 5 segundos
+  const int SCAN_DURATION = 5;
 
   friend class MyAdvertisedDeviceCallbacks;
+  void noteDoor(const MokoSensorData &data);
   bool _initialized;
   bool _scanning;
+  bool _scanStartFailed = false;
   unsigned long _scanStartTime;
 };
 

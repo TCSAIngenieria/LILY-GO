@@ -21,6 +21,7 @@ extern Preferences preferences;
 String startMarker = "DATA,";
 String endMarker = "\r";
 extern String versionado;
+extern uint8_t bleDebugLevel;
 extern String ident;
 extern String topic1;
 char separator = ',';
@@ -516,6 +517,20 @@ String procesarComando(String comando) {
     }
   }
 
+  else if (comando.startsWith("DVL+DBG_BLE=")) {
+    String v = comando.substring(String("DVL+DBG_BLE=").length());
+    v.trim();
+    if (v == "0" || v == "1" || v == "2") {
+      bleDebugLevel = (uint8_t)v.toInt();
+      preferences.begin("enables", false);
+      preferences.putUInt("ble_dbg", bleDebugLevel);
+      preferences.end();
+      respuesta = ">> DBG_BLE=" + String(bleDebugLevel);
+    } else {
+      respuesta = "[ERR] Valor invalido. Use DVL+DBG_BLE=0, 1 o 2";
+    }
+  }
+
   /*comando para seleccionar modo de tecnologia celular (0=Auto, 1=CAT-M1, 2=NB-IoT, 3=2G)*/
   else if (comando.startsWith("DVL+MODEM_TECH=")) {
     String v = comando.substring(String("DVL+MODEM_TECH=").length());
@@ -838,6 +853,9 @@ String procesarComando(String comando) {
     modemDebugLevel = (uint8_t)preferences.getUInt("modem_dbg", 0);
     preferences.end();
     respuesta = "DBG_MODEM=" + String(modemDebugLevel);
+
+  } else if (comando == "DVL+QDBG_BLE") {
+    respuesta = "DBG_BLE=" + String(bleDebugLevel);
 
   } else if (comando == "DVL+QMODEM_TECH") {
     preferences.begin("enables", true);

@@ -22,7 +22,7 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM (normalizado en mayúsculas y sin espacios), actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
-| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V07.22.01` |
+| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V07.23.00` |
 | `DVL+RESET` | Ejecuta un reinicio inmediato por software del microcontrolador ESP32 (`ESP.restart()`). | `DVL+RESET` | `>> Reiniciando dispositivo...` |
 | `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (entero `> 0` segundos). | `DVL+STIME=60` | `TIEMPO SETEADO OK` |
 | `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=60` |
@@ -107,15 +107,28 @@ IP Asignada        : 10.124.88.14
 
 ## 6. Sensores, Escáner BLE, Puerto Serial Secundario y Expansora
 
-En L02S/EA01, el reporte `/BLE/<MAC>` incluye `door` (`0` cerrado, `1` abierto) y `door_open` (`false`/`true`) leídos del anuncio. El reporte se envía tras el escaneo cuando se detecta el sensor; un cambio de puerta no inicia un escaneo por sí mismo.
-Si llegan varios anuncios de la misma MAC y tipo durante ese escaneo, se publica la última lectura una sola vez. En H4 Pro se usa el nombre `DVL` o `PaPeR` de cualquier anuncio de esa MAC para validar el sensor, pero solo la trama `0x70` genera el reporte de temperatura/humedad. Sin `0x70` no hay reporte H4 en ese ciclo.
+Desde V07.23.00, BLE escanea en ventanas consecutivas de 5 s, con intervalo de radio de 100 ms y escucha de 99 ms. Mantiene convivencia con WiFi, filtro de duplicados y sincronización `onScanEnd`/mutex. El cierre y siguiente arranque se procesan en el loop. Se conserva el timeout y la espera de 30 s si falla el arranque del escaneo, sin agregar recuperación nueva.
+
+La telemetría se publica por `DVL+STIME`: se conserva la última lectura disponible por MAC/tipo/UUID del período y se limpia la lista después del envío. Si el sensor apareció solo al inicio del período, esa lectura se publica; si no hubo nuevas lecturas durante el período siguiente, no se repite el anterior. En H4 Pro se mantienen las cuatro tramas `0x40`/`0x50`/`0x60`/`0x70`, la caché LRU de nombres y los subtópicos `INFO`/`IBEACON`/`ACCEL`/`TH` de Develoment.
+
+EA01 y MOKO Door `620A` conservan `door` y `door_open`. La primera lectura válida por MAC solo establece referencia; luego publican por cambio de estado o por STIME. Como en el stash, se conserva únicamente el último cambio pendiente por MAC/tipo/UUID hasta que el loop lo publica. No hay FIFO: si apertura y cierre llegan antes de procesarlos, el último reemplaza al anterior. Si cambio y STIME coinciden puede haber dos mensajes. Al deshabilitar BLE se limpian pendientes y referencias.
+
+En todos los reportes BLE, `date` es la hora de armado del JSON. Con MQTT desconectado se guarda el JSON en Flash mediante la ruta existente. No se garantiza conservar cambios intermedios, recibir anuncios filtrados/perdidos por radio ni entrega MQTT ante fallos de transporte. El motor de eventos conserva su lógica y recibe las lecturas al cerrar el scan, sin esperar STIME.
+
+Ejemplo con STIME=60: primera lectura cerrada en t=2 s sin envío; apertura en t=10 s y cierre en t=15 s se publican si el loop alcanza a procesar cada cambio; en t=60 s se publica la última lectura del período. Si el loop estuvo ocupado entre t=9 s y t=16 s, podría publicarse solo el cierre. La prueba en banco debe comprobar el comportamiento con WiFi y MQTT activos.
+
+Batería BLE V07.23.00: la Lily publica únicamente `battery_mv` con los mV originales del anuncio. El cálculo de porcentaje y la selección de química/pilas se realizan en la plataforma. Retirados los perfiles, curvas, interpolación, límites por química y los campos JSON `% bat` y `battery_valid`. Se omite `battery_mv` si la trama no informa tensión, vale 0 o `0xFFFF`; H4 0x50 no hereda batería de otras tramas. Los mV del conjunto no se dividen por celda. El motor de eventos conserva su código y unidades; la integración deja de aportar porcentaje a `BLE_BAT`, sin reemplazarlo por mV.
+
+La entrada histórica `BLE_BAT` permanece definida en el motor, pero no recibe porcentaje local. La API omite su actualización con 0; ese valor inicial puede seguir siendo evaluado por reglas existentes. Revisar las reglas `BLE_BAT` con el autor del motor y trasladar batería a plataforma. Ver [Batería BLE](../PRD.md#431-batería-ble-tensión-original-para-cálculo-en-plataforma).
 
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+EN_SENSOR=<1\|0>` | Habilita (`1`) o deshabilita (`0`) la lectura periódica del sensor de temperatura OneWire (`DS18B20`), publicado bajo el subtópico `/DS18B20`. | `DVL+EN_SENSOR=1` | `>> HABILITADO LECTURA SENSOR` |
 | `DVL+QEN_SENSOR` | Consulta el estado de habilitación del sensor DS18B20. | `DVL+QEN_SENSOR` | `EN_SENSOR=1` |
-| `DVL+EN_BLE=<1\|0>` | Habilita (`1`) o deshabilita (`0`) el escaneo BLE asíncrono para sensores **MOKO** (filtros de nombre `DVL`/`PaPeR`, caché LRU de 32 MACs). Convive simultáneamente con `EN_SENSOR`, `EN_SERIAL` y `EN_MODBUS`. Publica en `/BLE/<MAC>` (mono-UUID `EA01`/`620A`) y en `/BLE/<MAC>/<INFO\|IBEACON\|ACCEL\|TH>` para sensores multi-UUID H4 Pro (`0x40`/`0x50`/`0x60`/`0x70`). | `DVL+EN_BLE=1` | `>> HABILITADO BLE` |
+| `DVL+EN_BLE=<1\|0>` | Habilita (`1`) o deshabilita (`0`) el escaneo BLE asíncrono para sensores **MOKO** (nombre que contiene `DVL`, `PaPeR` o `MK`; caché LRU de 32 MACs). Convive simultáneamente con `EN_SENSOR`, `EN_SERIAL` y `EN_MODBUS`. Publica en `/BLE/<MAC>` (mono-UUID `EA01`/`620A`) y en `/BLE/<MAC>/<INFO\|IBEACON\|ACCEL\|TH>` para sensores multi-UUID H4 Pro (`0x40`/`0x50`/`0x60`/`0x70`). | `DVL+EN_BLE=1` | `>> HABILITADO BLE` |
 | `DVL+QEN_BLE` | Consulta si el escáner BLE se encuentra activo. | `DVL+QEN_BLE` | `EN_BLE=1` |
+| `DVL+DBG_BLE=<0\|1\|2>` | Guarda en NVM el diagnóstico BLE: 0 apagado salvo errores; 1 una línea por MAC aceptada de una ventana cada 15 s (nombre, servicio, RSSI y mV si disponibles); 2 agrega visibles por MAC/ventana de 5 s sin tope de MAC. No altera el filtro ni MQTT. | `DVL+DBG_BLE=1` | `>> DBG_BLE=1` |
+| `DVL+QDBG_BLE` | Consulta el nivel de diagnóstico BLE activo. | `DVL+QDBG_BLE` | `DBG_BLE=1` |
 | `DVL+EN_SERIAL=<modo>` | Configura el modo del puerto serie secundario `UART2` (`RX=GPIO32`, `TX=GPIO33`). Al activarse (`1` o `2`), deshabilita `EN_MODBUS` por exclusión mutua:<br>• `0`: Deshabilitado.<br>• `1`: Lectura de placa expansora (`S0..S15`), publicada en `/SERIAL`.<br>• `2`: **Bridge Serial Bidireccional** (recibe JSONs de un nodo satélite por UART2, los retransmite a MQTT y devuelve hora epoch + comandos pendientes). | `DVL+EN_SERIAL=1` | `>> HABILITADO LECTURA SERIAL (EN_MODBUS=0)` |
 | `DVL+QEN_SERIAL` | Consulta el modo configurado en el puerto serial secundario (`0`, `1` o `2`). | `DVL+QEN_SERIAL` | `EN_SERIAL=1` |
 | `DVL+SBAUD=<baud>` | Configura en tiempo real y persiste en NVM la velocidad de `UART2`. Valores admitidos: `1200`, `2400`, `4800`, `9600`, `19200`, `38400`, `57600`, `115200`. | `DVL+SBAUD=9600` | `>> BAUD RATE SETEADO A 9600` |
@@ -233,7 +246,7 @@ DVL+SEVT=<id>,<en>,<fuente>,<operador>,<umbral>,<ton_seg>,<accion>,<modo>
     * `BLE_MOV[:<mac>]`: Sensor PIR / Movimiento (`1` = movimiento detectado, `0` = reposo).
     * `BLE_TEMP[:<mac>]`: Temperatura ambiental transmitida por baliza BLE (en °C).
     * `BLE_HUM[:<mac>]`: Humedad relativa ambiental BLE (en % HR).
-    * `BLE_BAT[:<mac>]`: Nivel de batería de la baliza BLE (en %).
+    * `BLE_BAT[:<mac>]`: Entrada histórica de porcentaje, conservada en el motor; sin actualización desde BLE en V07.23.00. Revisar reglas existentes; la plataforma calcula batería a partir de `battery_mv`.
     > **Identificación de Sensor BLE (`:<mac>`):** En instalaciones con múltiples balizas BLE recibidas simultáneamente, se puede especificar la dirección MAC del sensor deseado separada por dos puntos (ej. `BLE_TEMP:D47DA699A56B` o usando los últimos 4 caracteres `BLE_TEMP:A56B`). Si se omite la MAC (ej. `BLE_TEMP`), la regla evaluará la última baliza recibida en el sistema (modo genérico).
   * **Salud y Diagnóstico del Hardware (ESP32):**
     * `TEMP_MCU`: Temperatura interna del silicio ESP32 (en °C, vía sensor integrado).

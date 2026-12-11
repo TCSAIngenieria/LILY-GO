@@ -329,15 +329,9 @@ String create_mqtt_json_ble(String topic, String ident, String fechayhora,
 
   // Common or historically present fields (L02S, PaPeR, H4Pro general)
   if (data.rssi != 0) doc["rssi"] = data.rssi;
-  if (data.frameType == 0x81) {
-    if (data.batteryValid) {
-      doc["% bat"] = data.batteryLevel;
-      if (data.batteryMv > 0) doc["battery_mv"] = data.batteryMv;
-    }
-  } else {
-    if (data.batteryLevel > 0) doc["% bat"] = data.batteryLevel;
-    if (data.batteryMv > 0) doc["battery_mv"] = data.batteryMv;
-  }
+  // Tension original del anuncio; el porcentaje se calcula en la plataforma.
+  if (data.batteryMv > 0 && data.batteryMv != UINT16_MAX)
+    doc["battery_mv"] = data.batteryMv;
   if (data.rangingData != 0) doc["ranging"] = data.rangingData;
   if (data.advInterval > 0) doc["adv_int"] = data.advInterval;
   if (data.deviceType != 0) doc["dev_type"] = data.deviceType;
@@ -374,7 +368,6 @@ String create_mqtt_json_ble(String topic, String ident, String fechayhora,
     case 0x81:
       doc["ibeacon_uuid"] = data.ibeaconUuid;
       if (data.hasMotionStatus) doc["pir_motion"] = data.motion == 1;
-      doc["battery_valid"] = data.batteryValid;
       break;
     default:
       // If no specific MOKO frame type is set, it might be an older sensor
@@ -391,8 +384,16 @@ String create_mqtt_json_ble(String topic, String ident, String fechayhora,
     doc["Accel_Z"] = data.accelZ;
   }
 
+  if (doc.overflowed()) {
+    DVL_PRINTLN("No se pudo construir el JSON BLE.");
+    return String();
+  }
+
   String payload;
-  payload.reserve(512);
+  if (!payload.reserve(measureJson(doc) + 1)) {
+    DVL_PRINTLN("No hay memoria para serializar el JSON BLE.");
+    return String();
+  }
   serializeJson(doc, payload);
   return payload;
 }
