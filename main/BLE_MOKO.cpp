@@ -2,10 +2,45 @@
 #include "Debug.h"
 
 #include "esp_task_wdt.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <utility>
 #include <vector>
 
+extern uint en_ble;
+std::atomic<uint8_t> bleDebugLevel{0};
+static std::atomic<bool> _blePausedForFota{false};
+
+void setBlePausedForFota(bool paused) { _blePausedForFota.store(paused); }
+bool isBlePausedForFota() { return _blePausedForFota.load(); }
+
+static std::vector<std::string> bleDebugSeen;
+static const size_t MAX_BLE_DEBUG_SEEN = 64;
+static const size_t MAX_DOOR_STATES = 32;
+
 static std::vector<MokoSensorData> _tempDataList;
+static std::vector<MokoSensorData> _h4DataList;
+static std::vector<std::pair<String, String>> _namedDevices;
+static const size_t MAX_NAMED_DEVICES = 32;
 static bool _foundDevice = false;
+
+static void rememberNamedDevice(const String &cleanMac, const String &name) {
+  for (auto it = _namedDevices.begin(); it != _namedDevices.end(); ++it) {
+    if (it->first == cleanMac) {
+      _namedDevices.erase(it);
+      break;
+    }
+  }
+  if (_namedDevices.size() >= MAX_NAMED_DEVICES) {
+    _namedDevices.erase(_namedDevices.begin());
+  }
+  _namedDevices.emplace_back(cleanMac, name);
+}
+
+static SemaphoreHandle_t _bleMutex = nullptr;
+static volatile bool _acceptResults = false;
+static volatile bool _scanComplete = false;
+static volatile int _scanResultCount = 0;
 
 static const uint16_t MOKO_DOOR_MANUFACTURER_ID = 0x620A;
 static const size_t MOKO_DOOR_IBEACON_LENGTH = 25;
@@ -16,13 +51,20 @@ static String cleanMacAddress(const std::string &macAddress) {
   return cleanMac;
 }
 
-static uint16_t readU16BE(const std::string &data, size_t index) {
-  return ((uint16_t)(uint8_t)data[index] << 8) | (uint8_t)data[index + 1];
+static void storeLatest(std::vector<MokoSensorData> &list,
+                        const MokoSensorData &data) {
+  for (auto &existing : list) {
+    if (existing.mac == data.mac && existing.frameType == data.frameType &&
+        existing.uuid == data.uuid) {
+      existing = data;
+      return;
+    }
+  }
+  list.push_back(data);
 }
 
-static int batteryPercentFromMilliVolts(uint16_t battMv) {
-  int battPct = map(battMv, 2000, 3600, 0, 100);
-  return constrain(battPct, 0, 100);
+static uint16_t readU16BE(const std::string &data, size_t index) {
+  return ((uint16_t)(uint8_t)data[index] << 8) | (uint8_t)data[index + 1];
 }
 
 static bool mokoDoorTryParseAdvertisement(
@@ -72,10 +114,9 @@ static bool mokoDoorTryParseAdvertisement(
   data.pirValid = true;
   data.hasMotionStatus = true;
 
-  if (batteryMv >= 2000 && batteryMv <= 5000) {
+  // Rango amplio de sanidad (1 V a 15 V) para admitir packs multi-celda y filtrar basura.
+  if (batteryMv >= 1000 && batteryMv <= 15000) {
     data.batteryMv = batteryMv;
-    data.batteryLevel = batteryPercentFromMilliVolts(batteryMv);
-    data.batteryValid = true;
   }
 
   data.ibeaconUuid = "";
@@ -88,28 +129,80 @@ static bool mokoDoorTryParseAdvertisement(
   data.minor = readU16BE(mfgData, 22);
   data.rssi1m = (int8_t)mfgData[24];
 
-  DVL_PRINTF("  MOKO Door -> door_open=%s, pir_motion=%s, battery=%u mV\n",
-             data.doorOpen ? "true" : "false",
-             data.motion == 1 ? "true" : "false", data.batteryMv);
   return true;
 }
 
 class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
-  void onResult(const NimBLEAdvertisedDevice *advertisedDevice) override {
-    DVL_PRINT("BLE Found: ");
-    DVL_PRINT(advertisedDevice->getName().c_str());
-    DVL_PRINT(" MAC: ");
-    DVL_PRINT(advertisedDevice->getAddress().toString().c_str());
-    DVL_PRINT(" RSSI: ");
-    DVL_PRINTLN(advertisedDevice->getRSSI());
+public:
+  explicit MyAdvertisedDeviceCallbacks(BLEMokoScanner *owner) : owner(owner) {}
 
-    if (!advertisedDevice->haveName() ||
-    (advertisedDevice->getName().find("DVL") == std::string::npos &&
-     advertisedDevice->getName().find("PaPeR") == std::string::npos)) {
-    return;
+  void onResult(const NimBLEAdvertisedDevice *advertisedDevice) override {
+    if (!_acceptResults || advertisedDevice == nullptr) {
+      return;
     }
 
+    if (_bleMutex != nullptr &&
+        xSemaphoreTake(_bleMutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+      return;
+    }
+
+    if (_acceptResults) {
+      _scanResultCount = _scanResultCount + 1;
+      processResult(advertisedDevice);
+    }
+
+    if (_bleMutex != nullptr) {
+      xSemaphoreGive(_bleMutex);
+    }
+  }
+
+  void onScanEnd(const NimBLEScanResults &scanResults, int reason) override {
+    (void)scanResults;
+    (void)reason;
+    if (_bleMutex != nullptr) {
+      xSemaphoreTake(_bleMutex, portMAX_DELAY);
+    }
+    if (_acceptResults) {
+      _acceptResults = false;
+      _scanComplete = true;
+    }
+    if (_bleMutex != nullptr) {
+      xSemaphoreGive(_bleMutex);
+    }
+  }
+
+private:
+  BLEMokoScanner *owner;
+
+  void processResult(const NimBLEAdvertisedDevice *advertisedDevice) {
     std::string macAddress = advertisedDevice->getAddress().toString();
+    if (bleDebugLevel.load() >= 2) {
+      bool seen = false;
+      for (const auto &mac : bleDebugSeen) {
+        if (mac == macAddress) {
+          seen = true;
+          break;
+        }
+      }
+      if (!seen && bleDebugSeen.size() < MAX_BLE_DEBUG_SEEN) {
+        bleDebugSeen.push_back(macAddress);
+        DVL_PRINTF("[BLE] name=%s MAC=%s RSSI=%d\n",
+                   advertisedDevice->haveName()
+                       ? advertisedDevice->getName().c_str()
+                       : "(sin nombre)",
+                   macAddress.c_str(), advertisedDevice->getRSSI());
+      }
+    }
+
+    String cleanMac = cleanMacAddress(macAddress);
+    bool hasBrandName =
+        advertisedDevice->haveName() &&
+        (advertisedDevice->getName().find("DVL") != std::string::npos ||
+         advertisedDevice->getName().find("PaPeR") != std::string::npos);
+    bool hasMkName =
+        advertisedDevice->haveName() &&
+        advertisedDevice->getName().find("MK") != std::string::npos;
+    bool named = hasBrandName || hasMkName;
 
     // ==================== MOKO BEACONX PRO (H4 Pro) ====================
     bool isMoko = false;
@@ -124,73 +217,30 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
       }
     }
 
+    if (!named && !isMoko) {
+      return;
+    }
+
+    if (named) {
+      if (hasBrandName) {
+        rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
+      }
+
+      // MOKO Door usa manufacturer data; darle prioridad sobre los slots FEAB.
+      MokoSensorData doorData;
+      if (mokoDoorTryParseAdvertisement(advertisedDevice, doorData)) {
+        if (!hasBrandName) {
+          rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
+        }
+        storeLatest(_tempDataList, doorData);
+        owner->noteDoor(doorData);
+        _foundDevice = true;
+        return;
+      }
+    }
+
     if (isMoko) {
-      DVL_PRINTLN("================================================");
-      DVL_PRINTLN(">>> MOKO BEACONX PRO FOUND <<<");
-      DVL_PRINTLN("================================================");
-
-      // --- Basic Info ---
-      DVL_PRINT("  Name: ");
-      if (advertisedDevice->haveName()) {
-        DVL_PRINTLN(advertisedDevice->getName().c_str());
-      } else {
-        DVL_PRINTLN("(none)");
-      }
-      DVL_PRINT("  MAC: ");
-      DVL_PRINTLN(macAddress.c_str());
-      DVL_PRINT("  RSSI: ");
-      DVL_PRINTLN(advertisedDevice->getRSSI());
-      DVL_PRINT("  Address Type: ");
-      DVL_PRINTLN(advertisedDevice->getAddress().getType());
-
-      // --- Manufacturer Data ---
-      DVL_PRINTLN("  --- Manufacturer Data ---");
-      if (advertisedDevice->haveManufacturerData()) {
-        std::string mfgData = advertisedDevice->getManufacturerData();
-        DVL_PRINT("  Length: ");
-        DVL_PRINTLN(mfgData.length());
-        DVL_PRINT("  Hex: ");
-        String mfgHex = "";
-        for (size_t i = 0; i < mfgData.length(); i++) {
-          char buf[4];
-          sprintf(buf, "%02X ", (unsigned char)mfgData[i]);
-          mfgHex += String(buf);
-        }
-        DVL_PRINTLN(mfgHex);
-      } else {
-        DVL_PRINTLN("  (none)");
-      }
-
-      // --- Service UUIDs ---
-      DVL_PRINTLN("  --- Service UUIDs ---");
-      if (advertisedDevice->haveServiceUUID()) {
-        DVL_PRINT("  UUID: ");
-        DVL_PRINTLN(advertisedDevice->getServiceUUID().toString().c_str());
-      } else {
-        DVL_PRINTLN("  (none)");
-      }
-
-      // --- Full Payload Hex Dump ---
       const std::vector<uint8_t> &payload = advertisedDevice->getPayload();
-      DVL_PRINTLN("  --- Full Payload Hex Dump ---");
-      DVL_PRINT("  Payload Length: ");
-      DVL_PRINTLN(payload.size());
-      String fullHex = "";
-      for (size_t i = 0; i < payload.size(); i++) {
-        char buf[8];
-        sprintf(buf, "[%02d]%02X ", (int)i, payload[i]);
-        fullHex += String(buf);
-        if ((i + 1) % 8 == 0) {
-          DVL_PRINT("  ");
-          DVL_PRINTLN(fullHex);
-          fullHex = "";
-        }
-      }
-      if (fullHex.length() > 0) {
-        DVL_PRINT("  ");
-        DVL_PRINTLN(fullHex);
-      }
-
       // --- Build rawHex string ---
       String rawHexStr = "";
       for (size_t i = 0; i < payload.size(); i++) {
@@ -224,7 +274,6 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
       h4Data.uuid = "";
       h4Data.temperature = 0;
       h4Data.humidity = 0;
-      h4Data.batteryLevel = 0;
       h4Data.rangingData = 0;
       h4Data.advInterval = 0;
       h4Data.deviceType = 0;
@@ -246,15 +295,15 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
         if (payload[i] == 0x16 && i + 3 < payload.size() &&
             payload[i + 1] == 0xAB && payload[i + 2] == 0xFE) {
           uint8_t frameType = payload[i + 3];
-          DVL_PRINT("  >>> MOKO Service Data found! Frame Type: 0x");
           char ftBuf[3];
           sprintf(ftBuf, "%02X", frameType);
-          DVL_PRINTLN(ftBuf);
           h4Data.uuid = String(ftBuf);
 
           size_t frameStart = i + 3; // position of frameType byte
 
           h4Data.frameType = frameType;
+          // Una trama nueva sin campo de bateria (0x50) no hereda la anterior.
+          h4Data.batteryMv = 0;
 
           switch (frameType) {
             case 0x40: { // Device Info
@@ -263,8 +312,6 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
                 h4Data.advInterval = payload[frameStart + 2] * 100;
                 
                 uint16_t battMv = ((uint16_t)payload[frameStart + 3] << 8) | payload[frameStart + 4];
-                int battPct = constrain(map(battMv, 2000, 3600, 0, 100), 0, 100);
-                h4Data.batteryLevel = battPct;
                 h4Data.batteryMv = battMv;
                 
                 h4Data.deviceProperty = payload[frameStart + 5];
@@ -285,7 +332,6 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
                   h4Data.deviceType = payload[frameStart + 15];
                 }
 
-                DVL_PRINTF("  H4Pro [0x40] -> DevType: %d, Batt: %d%%, FW: %s, TagID: %s\n", h4Data.deviceType, h4Data.batteryLevel, fwBuf, h4Data.tag_id.c_str());
                 h4Data.valid = true;
               }
               break;
@@ -293,7 +339,7 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
             case 0x50: { // iBeacon
               // Notice: iBeacon payload might use slightly different index for frameType, 
               // but assuming UUID 0xFEAB is still present and frameType is right after.
-              if (frameStart + 18 < payload.size()) {
+              if (frameStart + 22 < payload.size()) {
                 h4Data.rssi1m = (int8_t)payload[frameStart + 1]; // -100~0dBm (similar to ranging)
                 h4Data.advInterval = payload[frameStart + 2] * 100;
                 
@@ -307,7 +353,6 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
                 h4Data.major = ((uint16_t)payload[frameStart + 19] << 8) | payload[frameStart + 20];
                 h4Data.minor = ((uint16_t)payload[frameStart + 21] << 8) | payload[frameStart + 22];
 
-                DVL_PRINTF("  H4Pro [0x50] -> UUID: %s, Maj: %d, Min: %d\n", h4Data.ibeaconUuid.c_str(), h4Data.major, h4Data.minor);
                 h4Data.valid = true;
               }
               break;
@@ -330,8 +375,6 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
                 h4Data.accelZ = rawZ;
 
                 uint16_t battMv = ((uint16_t)payload[frameStart + 12] << 8) | payload[frameStart + 13];
-                int battPct = constrain(map(battMv, 2000, 3600, 0, 100), 0, 100);
-                h4Data.batteryLevel = battPct;
                 h4Data.batteryMv = battMv;
 
                 h4Data.tag_id = "";
@@ -341,7 +384,6 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
                   h4Data.tag_id += String(tagBuf);
                 }
 
-                DVL_PRINTF("  H4Pro [0x60] -> ACC(raw): %d,%d,%d, Batt: %d%%\n", rawX, rawY, rawZ, battPct);
                 h4Data.valid = true;
               }
               break;
@@ -366,8 +408,6 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
 
                 // Battery (mV, index 17-18 -> frameStart + 7, 8)
                 uint16_t battMv = ((uint16_t)payload[frameStart + 7] << 8) | payload[frameStart + 8];
-                int battPct = constrain(map(battMv, 2000, 3600, 0, 100), 0, 100);
-                h4Data.batteryLevel = battPct;
                 h4Data.batteryMv = battMv;
 
                 // Ranging data (Tx Power at 0m, signed int8, index 11 -> frameStart + 1)
@@ -379,99 +419,36 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
                 // Device type (unsigned int8, index 19 -> frameStart + 9)
                 h4Data.deviceType = payload[frameStart + 9];
 
-                DVL_PRINTF("  H4Pro [0x70] -> DevType: %d, Temp: %.1f C, Hum: %.1f %%, Batt: %d%%\n",
-                              h4Data.deviceType, h4Data.temperature, h4Data.humidity, battPct);
-                DVL_PRINTF("  Ranging: %d dBm, AdvInt: %d ms\n",
-                              h4Data.rangingData, h4Data.advInterval);
                 h4Data.valid = true;
               }
               break;
             }
             default:
-              DVL_PRINTF("  H4Pro Unknown Frame Type: 0x%02X\n", frameType);
               break;
           }
 
-          if (!h4Data.valid) {
-            // Print raw bytes for any other frame type for discovery
-            DVL_PRINT("  Frame 0x");
-            DVL_PRINT(ftBuf);
-            DVL_PRINT(" raw bytes: ");
-            if (i > 0) {
-              uint8_t adLen = payload[i - 1];
-              String adHex = "";
-              for (size_t j = i; j < i + adLen && j < payload.size(); j++) {
-                char abuf[4];
-                sprintf(abuf, "%02X ", payload[j]);
-                adHex += String(abuf);
-              }
-              DVL_PRINTLN(adHex);
-            }
-          }
         }
       }
 
-      // Even without T&H frame, save raw data
-      if (!h4Data.valid) {
-        DVL_PRINTLN("  (!) No T&H frame (0x70) found, saving raw data only");
-        h4Data.valid = true;
+      // Guardar toda trama H4 Pro valida (0x40, 0x50, 0x60, 0x70); el nombre
+      // asociado en cache valida el reporte por MAC al cerrar el scan.
+      if (h4Data.valid &&
+          (h4Data.frameType == 0x40 || h4Data.frameType == 0x50 ||
+           h4Data.frameType == 0x60 || h4Data.frameType == 0x70)) {
+        if (hasMkName && !hasBrandName) {
+          rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
+        }
+        storeLatest(_h4DataList, h4Data);
       }
-
-      _tempDataList.push_back(h4Data);
-      _foundDevice = true;
-      DVL_PRINTLN("================================================");
       return;
     }
     // ==================== END H4 PRO ====================
 
-    // ==================== MOKO Door/PIR advertising ====================
-    MokoSensorData doorData;
-    if (mokoDoorTryParseAdvertisement(advertisedDevice, doorData)) {
-      _tempDataList.push_back(doorData);
-      _foundDevice = true;
+    if (!named) {
       return;
     }
-    // ==================== END MOKO Door/PIR advertising ====================
 
     if (isEa01) {
-      DVL_PRINTLN(">>> TARGET DEVICE FOUND (DVL/EA01) <<<");
-      DVL_PRINT("MAC: ");
-      DVL_PRINTLN(macAddress.c_str());
-      DVL_PRINT("RSSI: ");
-      DVL_PRINTLN(advertisedDevice->getRSSI());
-
-      if (advertisedDevice->haveName()) {
-        DVL_PRINT("Name: ");
-        DVL_PRINTLN(advertisedDevice->getName().c_str());
-      }
-
-      if (advertisedDevice->haveManufacturerData()) {
-        std::string data = advertisedDevice->getManufacturerData();
-        DVL_PRINT("Manufacturer Data (Hex): ");
-        String hexData = "";
-        for (int i = 0; i < data.length(); i++) {
-          char output[3];
-          sprintf(output, "%02X", (unsigned char)data[i]);
-          hexData += String(output);
-        }
-        DVL_PRINTLN(hexData);
-
-        MokoSensorData _tempData;
-        _tempData.rawHex = hexData;
-        _tempData.valid = true;
-        _tempData.name = "TARGET_DEVICE";
-        _tempData.mac = macAddress.c_str();
-        _tempData.rssi = advertisedDevice->getRSSI();
-        _tempData.lastUpdate = millis();
-      } else {
-        DVL_PRINTLN("No Manufacturer Data");
-      }
-
-      if (advertisedDevice->haveServiceUUID()) {
-        DVL_PRINT("Service UUID: ");
-        DVL_PRINTLN(advertisedDevice->getServiceUUID().toString().c_str());
-      }
-
       const std::vector<uint8_t> &payloadVector =
           advertisedDevice->getPayload();
 
@@ -489,14 +466,15 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
 
         uint16_t battMv =
             ((uint16_t)payloadVector[23] << 8) | payloadVector[24];
-        int battPct = map(battMv, 2000, 3100, 0, 100);
-        battPct = constrain(battPct, 0, 100);
-        _tempData.batteryLevel = battPct;
+        _tempData.batteryMv = battMv;
 
         uint8_t statusByte = payloadVector[8];
         _tempData.motion = (statusByte >> 1) & 0x01;
         _tempData.door = (statusByte >> 0) & 0x01;
+        _tempData.doorOpen = _tempData.door == 1;
         _tempData.hasMotionStatus = true;
+        _tempData.hasDoorStatus = true;
+        _tempData.hasDoorOpen = true;
 
         _tempData.accelX =
             (int16_t)((payloadVector[13] << 8) | payloadVector[14]);
@@ -515,13 +493,6 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
         }
         _tempData.uuid = "EA01";
 
-        DVL_PRINTF("[DVL/EA01] Parsed -> Temp: %.2f C, Hum: %.2f %%, Bat: "
-                      "%d%%, D: %d, M: %d, X: %.0f, Y: %.0f, Z: %.0f\n",
-                      _tempData.temperature, _tempData.humidity, battPct,
-                      _tempData.door, _tempData.motion, _tempData.accelX,
-                      _tempData.accelY, _tempData.accelZ);
-        DVL_PRINTF("   >>> TagID: %s | UUID: %s\n", _tempData.tag_id.c_str(),
-                      _tempData.uuid.c_str());
 
         _tempData.rawHex = "";
         for (size_t i = 0; i < payloadVector.size(); i++) {
@@ -538,20 +509,25 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
         _tempData.rssi = advertisedDevice->getRSSI();
         _tempData.lastUpdate = millis();
 
-        _tempDataList.push_back(_tempData);
+        if (hasMkName && !hasBrandName) {
+          rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
+        }
+        storeLatest(_tempDataList, _tempData);
+        if (_tempData.hasDoorOpen) {
+          owner->noteDoor(_tempData);
+        }
         _foundDevice = true;
         return;
       }
 
-      DVL_PRINTLN("------------------------------------------------");
     }
 
+    // Parser tentativo del commit 8db595a: nunca se valido una trama de 7 bytes
+    // ni sus offsets. Se desactiva para no publicar datos falsos de otros BLE.
+    // Rehabilitar solo con captura real y especificacion de fabricante confirmada.
+#if 0
     if (advertisedDevice->haveManufacturerData() &&
         advertisedDevice->getManufacturerData().length() == 7) {
-      DVL_PRINT("BLE: DVL L02 device found! Name: ");
-      DVL_PRINTLN(advertisedDevice->getName().c_str());
-      DVL_PRINT("RSSI: ");
-      DVL_PRINTLN(advertisedDevice->getRSSI());
 
       MokoSensorData _tempData;
       _tempData.valid = true;
@@ -571,103 +547,310 @@ class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
           hexData += String(output);
         }
         _tempData.rawHex = hexData;
-        DVL_PRINT("Raw Hex Data: ");
-        DVL_PRINTLN(hexData);
 
         if (data.length() >= 7) {
-          uint8_t batt = (uint8_t)data[2];
-          _tempData.batteryLevel =
-              map(batt, 0, 100, 0, 3000);
-
           int16_t tempRaw = ((uint8_t)data[3] << 8) | (uint8_t)data[4];
           _tempData.temperature = tempRaw / 100.0;
 
           uint16_t humRaw = ((uint8_t)data[5] << 8) | (uint8_t)data[6];
           _tempData.humidity = humRaw / 100.0;
 
-          DVL_PRINTF("Parsed -> Temp: %.2f C, Hum: %.2f %%, Batt: %d %%\n",
-                        _tempData.temperature, _tempData.humidity, (int)batt);
         }
 
-        _tempDataList.push_back(_tempData);
+        if (hasMkName && !hasBrandName) {
+          rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
+        }
+        storeLatest(_tempDataList, _tempData);
         _foundDevice = true;
       }
     }
+#endif
   }
 };
 
 BLEMokoScanner::BLEMokoScanner() {
   newDataAvailable = false;
-  lastScanTime = 0;
+  scanEnabled.store(false);
+  dataMutex = nullptr;
   pBLEScan = nullptr;
   _initialized = false;
+  _scanning = false;
+  _scanStartTime = 0;
+  lastScanTime = 0;
 }
 
 void BLEMokoScanner::begin() {
   if (_initialized) {
     return;
   }
+  if (_bleMutex == nullptr) {
+    _bleMutex = xSemaphoreCreateMutex();
+  }
+  if (_bleMutex == nullptr) {
+    DVL_PRINTLN("No se pudo crear mutex de escaneo BLE");
+    return;
+  }
+  dataMutex = xSemaphoreCreateMutex();
+  if (dataMutex == nullptr) {
+    DVL_PRINTLN("No se pudo crear mutex BLE");
+    return;
+  }
   DVL_PRINTLN("Inicializando NimBLE...");
+  NimBLEDevice::setScanFilterMode(2); // misma MAC con distintos slots de datos
   NimBLEDevice::init("LILY-GO-BLE");
   pBLEScan = NimBLEDevice::getScan();
-  pBLEScan->setScanCallbacks(new MyAdvertisedDeviceCallbacks());
+  if (pBLEScan == nullptr) {
+    DVL_PRINTLN("Error: NimBLEDevice::getScan() devolvio nulo");
+    return;
+  }
+  pBLEScan->setScanCallbacks(new MyAdvertisedDeviceCallbacks(this));
   pBLEScan->setActiveScan(
       true); // Active scan to get Scan Response (Data might be there)
   pBLEScan->setInterval(100);
-  pBLEScan->setWindow(99);
+  pBLEScan->setWindow(40); // Coexistencia WiFi/BLE (~40% duty cycle)
   pBLEScan->setDuplicateFilter(true); // Filter duplicates in a single scan session
+  pBLEScan->setMaxResults(64);
   _initialized = true;
 }
 
 void BLEMokoScanner::loop() {
+  if (!en_ble) {
+    bool wasEnabled = scanEnabled.exchange(false);
+    if (!wasEnabled && !_scanning) {
+      return;
+    }
+    bool stillScanning = (_initialized && pBLEScan != nullptr && pBLEScan->isScanning());
+    if (_bleMutex != nullptr) {
+      xSemaphoreTake(_bleMutex, portMAX_DELAY);
+      _acceptResults = false;
+      if (!stillScanning) {
+        _scanComplete = false;
+        _tempDataList.clear();
+        _h4DataList.clear();
+        bleDebugSeen.clear();
+      }
+      xSemaphoreGive(_bleMutex);
+    }
+    if (wasEnabled && dataMutex != nullptr &&
+        xSemaphoreTake(dataMutex, portMAX_DELAY) == pdTRUE) {
+      latestData.clear();
+      doorChanges.clear();
+      doorStates.clear();
+      newDataAvailable = false;
+      xSemaphoreGive(dataMutex);
+    }
+    if (!stillScanning) {
+      _scanning = false;
+      lastScanTime = 0;
+      _scanStartFailed = false;
+    }
+    return;
+  }
   if (!_initialized) {
     begin();
   }
+  if (!_initialized) {
+    return;
+  }
+  scanEnabled.store(true);
+
+  if (isBlePausedForFota() && !_scanning) {
+    return;
+  }
 
   unsigned long now = millis();
-  if (now - lastScanTime > SCAN_INTERVAL) {
-    lastScanTime = now;
-    DVL_PRINTLN("Iniciando escaneo NimBLE...");
-    _foundDevice = false; // Reset for this scan
-    _tempDataList.clear(); // Limpiar la lista de dispisitivos detectados en iteraciones previas
 
-    // Explicitly pass 'false' to ensure we pick the synchronous overload
-    // returning results start(duration, is_continue)
-    if (pBLEScan != nullptr) {
-      DVL_PRINTLN(">> pBLEScan->start(5000, false)...");
-      if (pBLEScan->start(
-              SCAN_DURATION * 1000,
-              false)) { // NimBLE uses ms usually, but check overloaded version
-        // If start returns true (async started), we wait
-        while (pBLEScan->isScanning()) {
-          delay(100);
-          esp_task_wdt_reset();
-        }
-      } else {
-        DVL_PRINTLN("Fallo al iniciar pBLEScan->start()");
+  if (!_scanning) {
+    // Pausa de 30 s tras fallo de inicio; entre ventanas exitosas se respeta SCAN_INTERVAL (300 ms).
+    const unsigned long wait = _scanStartFailed ? 30000UL : SCAN_INTERVAL;
+    if (now - lastScanTime > wait) {
+      if (bleDebugLevel.load() >= 2) {
+        DVL_PRINTLN("Iniciando escaneo NimBLE no bloqueante...");
+      }
+      if (_bleMutex != nullptr) {
+        xSemaphoreTake(_bleMutex, portMAX_DELAY);
+      }
+      _foundDevice = false;
+      _scanComplete = false;
+      _scanResultCount = 0;
+      _tempDataList.clear();
+      _h4DataList.clear();
+      bleDebugSeen.clear();
+      _acceptResults = (pBLEScan != nullptr);
+      if (_bleMutex != nullptr) {
+        xSemaphoreGive(_bleMutex);
       }
 
-      NimBLEScanResults results = pBLEScan->getResults();
-      DVL_PRINT("Dispositivos encontrados: ");
-      DVL_PRINTLN(results.getCount());
+      if (pBLEScan != nullptr) {
+        if (pBLEScan->start(SCAN_DURATION * 1000, false)) {
+          _scanStartFailed = false;
+          _scanning = true;
+          _scanStartTime = now;
+        } else {
+          if (_bleMutex != nullptr) {
+            xSemaphoreTake(_bleMutex, portMAX_DELAY);
+          }
+          _acceptResults = false;
+          _scanComplete = false;
+          if (_bleMutex != nullptr) {
+            xSemaphoreGive(_bleMutex);
+          }
+          _scanStartFailed = true;
+          DVL_PRINTLN("Fallo al iniciar pBLEScan->start()");
+          lastScanTime = now;
+        }
+      } else {
+        _scanStartFailed = true;
+        DVL_PRINTLN("Error: pBLEScan es nulo");
+        lastScanTime = now;
+      }
+    }
+    return;
+  }
+
+  // Esperar confirmacion formal de onScanEnd() desde Core 0 sin bloquear loop()
+  if (!_scanComplete) {
+    if (now - _scanStartTime >= (unsigned long)(SCAN_DURATION + 3) * 1000UL) {
+      DVL_PRINTLN("[BLE] Timeout esperando fin de escaneo, deteniendo...");
+      if (_bleMutex != nullptr) {
+        xSemaphoreTake(_bleMutex, portMAX_DELAY);
+      }
+      _acceptResults = false;
+      if (_bleMutex != nullptr) {
+        xSemaphoreGive(_bleMutex);
+      }
+
+      // Llamar stop() fuera del mutex para evitar deadlock con la tarea host en Core 0
+      if (pBLEScan != nullptr && pBLEScan->isScanning()) {
+        pBLEScan->stop();
+      }
+      vTaskDelay(pdMS_TO_TICKS(10));
+
+      if (_bleMutex != nullptr) {
+        xSemaphoreTake(_bleMutex, portMAX_DELAY);
+      }
+      _scanComplete = true;
+      if (_bleMutex != nullptr) {
+        xSemaphoreGive(_bleMutex);
+      }
     } else {
-      DVL_PRINTLN("Error: pBLEScan es nulo");
       return;
+    }
+  }
+
+  if (pBLEScan != nullptr && pBLEScan->isScanning()) {
+    return;
+  }
+
+  // Escaneo finalizado y callbacks en Core 0 concluidos: consolidar y liberar scan
+  if (_bleMutex != nullptr) {
+    xSemaphoreTake(_bleMutex, portMAX_DELAY);
+  }
+
+  if (pBLEScan != nullptr) {
+    if (bleDebugLevel.load() >= 2) {
+      DVL_PRINT("Anuncios BLE procesados: ");
+      DVL_PRINTLN(_scanResultCount);
+    }
+
+    for (const auto &h4Data : _h4DataList) {
+      for (const auto &device : _namedDevices) {
+        if (device.first == h4Data.mac) {
+          MokoSensorData data = h4Data;
+          data.name = device.second;
+          storeLatest(_tempDataList, data);
+          _foundDevice = true;
+          break;
+        }
+      }
     }
 
     if (_foundDevice && _tempDataList.size() > 0) {
-      latestData = _tempDataList;
-      newDataAvailable = true;
-      DVL_PRINTLN("Datos de sensor actualizados (" + String(latestData.size()) + " dispositivos).");
+      if (xSemaphoreTake(dataMutex, portMAX_DELAY) == pdTRUE) {
+        for (const auto &data : _tempDataList) {
+          storeLatest(latestData, data);
+        }
+        newDataAvailable = !latestData.empty();
+        xSemaphoreGive(dataMutex);
+      }
     }
 
     pBLEScan->clearResults();
   }
+
+  _scanComplete = false;
+  _acceptResults = false;
+
+  if (_bleMutex != nullptr) {
+    xSemaphoreGive(_bleMutex);
+  }
+
+  _scanning = false;
+  lastScanTime = millis();
+}
+
+void BLEMokoScanner::noteDoor(const MokoSensorData &data) {
+  if (!scanEnabled.load() || dataMutex == nullptr ||
+      xSemaphoreTake(dataMutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
+  if (data.valid && (data.hasDoorOpen || data.hasDoorStatus)) {
+    const bool open = data.hasDoorOpen ? data.doorOpen : data.door != 0;
+    for (auto it = doorStates.begin(); it != doorStates.end(); ++it) {
+      if (it->first == data.mac) {
+        if (it->second != open) {
+          storeLatest(doorChanges, data);
+        }
+        doorStates.erase(it);
+        doorStates.emplace_back(data.mac, open);
+        xSemaphoreGive(dataMutex);
+        return;
+      }
+    }
+    if (doorStates.size() >= MAX_DOOR_STATES) {
+      doorStates.erase(doorStates.begin());
+    }
+    // Primera lectura: referencia, sin publicacion inmediata.
+    doorStates.emplace_back(data.mac, open);
+  }
+  xSemaphoreGive(dataMutex);
+}
+
+std::vector<MokoSensorData> BLEMokoScanner::getDoorChanges() {
+  if (dataMutex == nullptr || xSemaphoreTake(dataMutex, portMAX_DELAY) != pdTRUE)
+    return {};
+  std::vector<MokoSensorData> changes;
+  changes.swap(doorChanges);
+  xSemaphoreGive(dataMutex);
+  return changes;
 }
 
 std::vector<MokoSensorData> BLEMokoScanner::getLatestData() {
+  if (dataMutex == nullptr || xSemaphoreTake(dataMutex, portMAX_DELAY) != pdTRUE) {
+    return {};
+  }
   newDataAvailable = false; // Clear flag on read
-  return latestData;
+  std::vector<MokoSensorData> data;
+  data.swap(latestData);
+  xSemaphoreGive(dataMutex);
+  return data;
 }
 
-bool BLEMokoScanner::hasNewData() { return newDataAvailable; }
+bool BLEMokoScanner::hasNewData() {
+  if (dataMutex == nullptr || xSemaphoreTake(dataMutex, portMAX_DELAY) != pdTRUE) {
+    return false;
+  }
+  bool available = newDataAvailable;
+  xSemaphoreGive(dataMutex);
+  return available;
+}
+
+String resolverSubtopicoBLE(const MokoSensorData &data) {
+  String uuidUpper = data.uuid;
+  uuidUpper.trim();
+  uuidUpper.toUpperCase();
+
+  if (data.frameType == 0x40 || uuidUpper == "40") return "INFO";
+  if (data.frameType == 0x50 || uuidUpper == "50") return "IBEACON";
+  if (data.frameType == 0x60 || uuidUpper == "60") return "ACCEL";
+  if (data.frameType == 0x70 || uuidUpper == "70") return "TH";
+  return "";
+}

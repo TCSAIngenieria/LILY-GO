@@ -12,18 +12,22 @@ extern TinyGsm modem;
 #include "MQTT.h"
 #include <WiFi.h>
 #include "BridgeAP.h"
+#include <errno.h>
+#include "MotorEventos.h"
+#include "TensionAlimentacion.h"
+#include <atomic>
 
 extern Preferences preferences;
 
 String startMarker = "DATA,";
 String endMarker = "\r";
 extern String versionado;
+extern std::atomic<uint8_t> bleDebugLevel;
 extern String ident;
 extern String topic1;
 char separator = ',';
 String sensorValues[16]; // S0...S15
 
-extern HardwareSerial SensorSerial;
 extern HardwareSerial SensorSerial;
 extern float filterADC[2][2];
 extern float paramADC[2][2];
@@ -39,11 +43,72 @@ uint en_modem;
 uint en_gps;
 
 extern unsigned long publishInterval;
+extern unsigned long keepAliveInterval;
 extern FOTAClass FOTA;
 uint32_t serialBaud = 4800;
 uint en_wifi;
 extern bool TINY_GSM_USE_WIFI;
 extern bool TINY_GSM_USE_GPRS;
+
+enum ParidadModbus : uint8_t { PARIDAD_NONE = 0, PARIDAD_EVEN = 1, PARIDAD_ODD = 2 };
+static ParidadModbus paridadModbus = PARIDAD_NONE;
+const char *obtenerParidadModbus() {
+  switch (paridadModbus) {
+    case PARIDAD_EVEN: return "EVEN";
+    case PARIDAD_ODD: return "ODD";
+    default: return "NONE";
+  }
+}
+
+void cargarConfiguracionUART2() {
+  serialBaud = 4800;
+  paridadModbus = PARIDAD_NONE;
+  if (!preferences.begin("serial_cfg", true)) return;
+  serialBaud = preferences.getULong("baud", 4800);
+  uint8_t valor = preferences.getUChar("mb_parity", PARIDAD_NONE);
+  preferences.end();
+  if (valor <= PARIDAD_ODD) paridadModbus = static_cast<ParidadModbus>(valor);
+}
+
+static bool configurarUART2(uint32_t baud, ParidadModbus paridad, bool modoModbus) {
+  uint32_t formato = SERIAL_8N1;
+  if (modoModbus && paridad == PARIDAD_EVEN) formato = SERIAL_8E1;
+  else if (modoModbus && paridad == PARIDAD_ODD) formato = SERIAL_8O1;
+
+  if (SensorSerial) SensorSerial.flush();
+  SensorSerial.end();
+  SensorSerial.setRxBufferSize(2048);
+  SensorSerial.begin(baud, formato, 32, 33);
+  return static_cast<bool>(SensorSerial);
+}
+
+bool iniciarUART2(bool modoModbus) {
+  return configurarUART2(serialBaud, paridadModbus, modoModbus);
+}
+
+// Ante un fallo al reconfigurar, intentar recuperar el formato anterior.
+static bool cambiarUART2(uint32_t baud, ParidadModbus paridad, bool modoModbus) {
+  if (configurarUART2(baud, paridad, modoModbus)) return true;
+  if (!configurarUART2(serialBaud, paridadModbus, en_modbus != 0)) {
+    Serial.println("[UART2] ERROR: No se pudo restaurar la configuracion anterior.");
+  }
+  return false;
+}
+
+// Validar el numero completo antes de reducirlo a uint8_t (257 no es idx 1).
+static bool parseModbusIndex(String value, uint8_t &idx) {
+  value.trim();
+  if (value.length() == 0) return false;
+  char *end = nullptr;
+  errno = 0;
+  long parsed = strtol(value.c_str(), &end, 0);
+  if (errno == ERANGE || end == value.c_str() || *end != '\0' ||
+      parsed < 1 || parsed > MODBUS_MAX_FRAMES) {
+    return false;
+  }
+  idx = static_cast<uint8_t>(parsed);
+  return true;
+}
 
 String procesarComando(String comando) {
   comando.trim();
@@ -148,24 +213,88 @@ String procesarComando(String comando) {
     /* COMANDOS TIEMPO PUBLICACIoN DATOS */
   } else if (comando.startsWith("DVL+STIME=")) {
     String publishInterval_s = comando.substring(10);
-    guardar_en_flash("time", publishInterval_s);
-    publishInterval = strtoul(publishInterval_s.c_str(), NULL, 10);
-    respuesta = "TIEMPO SETEADO OK";
+    publishInterval_s.trim();
+    char *endPtr = nullptr;
+    unsigned long val = strtoul(publishInterval_s.c_str(), &endPtr, 10);
+    if (publishInterval_s.length() > 0 && endPtr != nullptr && *endPtr == '\0' && val > 0) {
+      String cleanVal = String(val);
+      guardar_en_flash("time", cleanVal);
+      publishInterval = val;
+      respuesta = "TIEMPO SETEADO OK";
+    } else {
+      respuesta = "[ERR] Intervalo de publicacion invalido (debe ser > 0 segundos)";
+    }
+
+  } else if (comando.startsWith("DVL+SKA=")) {
+    String ka_s = comando.substring(8);
+    unsigned long val = strtoul(ka_s.c_str(), NULL, 10);
+    if (val > 0) {
+      guardar_en_flash("ka_time", ka_s);
+      keepAliveInterval = val;
+      respuesta = "KEEP ALIVE SETEADO OK";
+    } else {
+      respuesta = "[ERR] Intervalo Keep Alive invalido (debe ser > 0 segundos)";
+    }
 
   } else if (comando.startsWith("DVL+SBAUD=")) {
     unsigned long val = strtoul(comando.substring(10).c_str(), NULL, 10);
     if (val == 1200 || val == 2400 || val == 4800 || val == 9600 ||
         val == 19200 || val == 38400 || val == 57600 || val == 115200) {
-      serialBaud = val;
-      preferences.begin("serial_cfg", false);
-      preferences.putULong("baud", serialBaud);
-      preferences.end();
-      SensorSerial.end();
-      SensorSerial.setRxBufferSize(2048);
-      SensorSerial.begin(serialBaud, SERIAL_8N1, 32, 33);
-      respuesta = ">> BAUD RATE SETEADO A " + String(serialBaud);
+      if (val == serialBaud) {
+        respuesta = ">> BAUD RATE SETEADO A " + String(serialBaud);
+      } else if (!cambiarUART2(val, paridadModbus, en_modbus != 0)) {
+        respuesta = "ERROR: No se pudo configurar UART2; verificar el puerto";
+      } else {
+        bool guardado = preferences.begin("serial_cfg", false);
+        if (guardado) {
+          guardado = preferences.putULong("baud", val) == sizeof(uint32_t);
+          preferences.end();
+        }
+        if (guardado) {
+          serialBaud = val;
+          modbus_clear_last_values();
+          respuesta = ">> BAUD RATE SETEADO A " + String(serialBaud);
+        } else {
+          if (!iniciarUART2(en_modbus != 0)) Serial.println("[UART2] ERROR al restaurar baud anterior.");
+          respuesta = "ERROR: No se pudo guardar baud; verificar configuracion UART2";
+        }
+      }
     } else {
       respuesta = "ERROR: Baud rate no soportado (1200,2400,4800,9600,19200,38400,57600,115200)";
+    }
+
+  } else if (comando.startsWith("DVL+SPARITY_MODBUS=")) {
+    String valor = comando.substring(String("DVL+SPARITY_MODBUS=").length());
+    valor.trim();
+    valor.toUpperCase();
+    ParidadModbus nueva;
+    if (valor == "NONE") nueva = PARIDAD_NONE;
+    else if (valor == "EVEN") nueva = PARIDAD_EVEN;
+    else if (valor == "ODD") nueva = PARIDAD_ODD;
+    else {
+      respuesta = "ERROR: Paridad invalida (NONE, EVEN, ODD)";
+      Serial.println(respuesta);
+      return respuesta;
+    }
+
+    if (nueva == paridadModbus) {
+      respuesta = "PARITY_MODBUS=" + String(obtenerParidadModbus());
+    } else if (en_modbus && !cambiarUART2(serialBaud, nueva, true)) {
+      respuesta = "ERROR: No se pudo configurar UART2; verificar el puerto";
+    } else {
+      bool guardado = preferences.begin("serial_cfg", false);
+      if (guardado) {
+        guardado = preferences.putUChar("mb_parity", nueva) == sizeof(uint8_t);
+        preferences.end();
+      }
+      if (guardado) {
+        paridadModbus = nueva;
+        modbus_clear_last_values();
+        respuesta = "PARITY_MODBUS=" + String(obtenerParidadModbus());
+      } else {
+        if (en_modbus && !iniciarUART2(true)) Serial.println("[UART2] ERROR al restaurar paridad anterior.");
+        respuesta = "ERROR: No se pudo guardar paridad; verificar configuracion UART2";
+      }
     }
 
     /* COMANDO APN */
@@ -179,18 +308,25 @@ String procesarComando(String comando) {
     /* COMANDO ID */
   } else if (comando.startsWith("DVL+ID=")) {
     String ident_s = comando.substring(7);
-    guardar_en_flash("ident", ident_s);
-    ident = ident_s;
+    ident_s.trim();
+    ident_s.toUpperCase();
+    if (ident_s.length() > 0) {
+      guardar_en_flash("ident", ident_s);
+      ident = ident_s;
 
-    topic1 = "DVL/LILY-GO/" + ident;
+      topic1 = "DVL/LILY-GO/" + ident;
+      topic1.toUpperCase();
 
-    // Desconectar de MQTT para forzar una revinculacion en el main loop
-    // con el nuevo ID y nuevas subscripciones a los topicos (COMANDOS, FOTA)
-    if (mqtt.connected()) {
-      mqtt.disconnect();
+      // Desconectar de MQTT para forzar una revinculacion en el main loop
+      // con el nuevo ID y nuevas subscripciones a los topicos (COMANDOS, FOTA)
+      if (mqtt.connected()) {
+        mqtt.disconnect();
+      }
+
+      respuesta = "Rident_OK (TOPIC: " + topic1 + ")";
+    } else {
+      respuesta = "[ERR] ID invalido (no puede estar vacio)";
     }
-
-    respuesta = "Rident_OK (TOPIC: " + topic1 + ")";
 
   } else if (comando.startsWith("DVL+FOTA=")) {
     String urlFOTA = comando.substring(9);
@@ -249,6 +385,12 @@ String procesarComando(String comando) {
     String v = comando.substring(String("DVL+EN_SERIAL=").length());
     v.trim();
     int val = v.toInt();
+    if ((val == 1 || val == 2) && (en_serial == 0 || en_modbus != 0) &&
+        !cambiarUART2(serialBaud, paridadModbus, false)) {
+      respuesta = "ERROR: No se pudo configurar UART2 para serial";
+      Serial.println(respuesta);
+      return respuesta;
+    }
     if (val == 1 || val == 2) {
       en_serial = val;
     } else {
@@ -257,6 +399,8 @@ String procesarComando(String comando) {
     preferences.begin("enables", false);
     preferences.putUInt("serial", en_serial);
     if (en_serial != 0) {
+      pinMode(SENSOR_POWER_PIN, OUTPUT);
+      digitalWrite(SENSOR_POWER_PIN, HIGH);
       en_modbus = 0;
       preferences.putUInt("modbus", 0);
       modbus_set_enabled(false);
@@ -274,6 +418,12 @@ String procesarComando(String comando) {
   else if (comando.startsWith("DVL+EN_MODBUS=")) {
     String v = comando.substring(String("DVL+EN_MODBUS=").length());
     v.trim();
+    if (v == "1" && en_modbus == 0 &&
+        !cambiarUART2(serialBaud, paridadModbus, true)) {
+      respuesta = "ERROR: No se pudo configurar UART2 para Modbus";
+      Serial.println(respuesta);
+      return respuesta;
+    }
     en_modbus = (v == "1") ? 1 : 0;
 
     preferences.begin("enables", false);
@@ -298,18 +448,12 @@ String procesarComando(String comando) {
 
     preferences.begin("enables", false);
     preferences.putUInt("ble", en_ble);
+    preferences.end();
     if (en_ble == 1) {
-      en_sensor = 0;
-      en_serial = 0;
-      en_modbus = 0;
-      preferences.putUInt("sensor", 0);
-      preferences.putUInt("serial", 0);
-      preferences.putUInt("modbus", 0);
       respuesta = ">> HABILITADO BLE";
     } else {
       respuesta = ">> DESHABILITADO BLE";
     }
-    preferences.end();
   }
 
   /*comando para habilitar o deshabilitar ADC*/
@@ -371,6 +515,21 @@ String procesarComando(String comando) {
       }
     } else {
       respuesta = "[ERR] Valor invalido. Use DVL+DBG_MODEM=0, 1 o 2";
+    }
+  }
+
+  else if (comando.startsWith("DVL+DBG_BLE=")) {
+    String v = comando.substring(String("DVL+DBG_BLE=").length());
+    v.trim();
+    if (v == "0" || v == "1" || v == "2") {
+      uint8_t lvl = (uint8_t)v.toInt();
+      bleDebugLevel.store(lvl);
+      preferences.begin("enables", false);
+      preferences.putUInt("ble_dbg", lvl);
+      preferences.end();
+      respuesta = ">> DBG_BLE=" + String(lvl);
+    } else {
+      respuesta = "[ERR] Valor invalido. Use DVL+DBG_BLE=0, 1 o 2";
     }
   }
 
@@ -446,8 +605,8 @@ String procesarComando(String comando) {
   }
 
   /* comando para configurar tramas:
-     DVL+MODBUS=idx,ID,FUNC,LONG
-     idx: 1..5, ID/FUNC/LONG en decimal o 0xNN hex
+     DVL+MODBUS=idx,ID,FUNC,ADDR,QTY
+     idx: 1..MODBUS_MAX_FRAMES, ID/FUNC/ADDR/QTY en decimal o 0xNN hex
   */
   else if (comando.startsWith("DVL+MODBUS=")) {
     String args = comando.substring(String("DVL+MODBUS=").length());
@@ -457,22 +616,33 @@ String procesarComando(String comando) {
     int c2 = (c1 >= 0) ? args.indexOf(',', c1 + 1) : -1;
     int c3 = (c2 >= 0) ? args.indexOf(',', c2 + 1) : -1;
     int c4 = (c3 >= 0) ? args.indexOf(',', c3 + 1) : -1;
+    int c5 = (c4 >= 0) ? args.indexOf(',', c4 + 1) : -1;
 
-    if (c1 < 0 || c2 < 0 || c3 < 0 || c4 < 0) {
+    if (c1 < 0 || c2 < 0 || c3 < 0 || c4 < 0 || c5 >= 0) {
       respuesta = "[ERR] Formato: DVL+MODBUS=idx,ID,FUNC,ADDR,QTY";
     } else {
       auto parseAny = [](const String &s) -> long {
         return strtol(s.c_str(), nullptr, 0);
       };
 
-      uint8_t idx = (uint8_t)parseAny(args.substring(0, c1));
+      uint8_t idx = 0;
+      bool validIdx = parseModbusIndex(args.substring(0, c1), idx);
       uint8_t id = (uint8_t)parseAny(args.substring(c1 + 1, c2));
       uint8_t func = (uint8_t)parseAny(args.substring(c2 + 1, c3));
       uint16_t addr = (uint16_t)parseAny(args.substring(c3 + 1, c4));
-      uint16_t qty = (uint16_t)parseAny(args.substring(c4 + 1));
+      String qtyArg = args.substring(c4 + 1);
+      qtyArg.trim();
 
-      if (idx < 1 || idx > 5) {
-        respuesta = "[ERR] idx debe ser 1..5";
+      uint16_t qty = (uint16_t)parseAny(qtyArg);
+
+      if (!validIdx) {
+        respuesta = "[ERR] idx debe ser 1.." + String(MODBUS_MAX_FRAMES);
+      } else if ((func == 0x03 || func == 0x04) && (qty < 1 || qty > 125)) {
+        respuesta = "[ERR] QTY invalido para FUNC 0x03/0x04 (rango 1..125 registros)";
+      } else if ((func == 0x01 || func == 0x02) && (qty < 1 || qty > 2000)) {
+        respuesta = "[ERR] QTY invalido para FUNC 0x01/0x02 (rango 1..2000 bits)";
+      } else if (func < 0x01 || func > 0x06) {
+        respuesta = "[ERR] FUNC Modbus no soportada (permitidas: 1..6)";
       } else {
         bool ok = modbus_set_frame(idx, id, func, addr, qty);
         if (ok) {
@@ -497,10 +667,14 @@ String procesarComando(String comando) {
       respuesta = ok ? "[OK] Todas las tramas Modbus borradas"
                      : "[ERR] No se pudo borrar";
     } else {
-      uint8_t idx = (uint8_t)strtol(arg.c_str(), nullptr, 0);
-      ok = modbus_clear_frame(idx);
-      respuesta = ok ? "[OK] Trama Modbus #" + String(idx) + " borrada"
-                     : "[ERR] idx invalido";
+      uint8_t idx = 0;
+      if (!parseModbusIndex(arg, idx)) {
+        respuesta = "[ERR] idx debe ser 1.." + String(MODBUS_MAX_FRAMES);
+      } else {
+        ok = modbus_clear_frame(idx);
+        respuesta = ok ? "[OK] Trama Modbus #" + String(idx) + " borrada"
+                       : "[ERR] No se pudo borrar la trama";
+      }
     }
   }
 
@@ -511,9 +685,7 @@ String procesarComando(String comando) {
     preferences.end();
     respuesta = "EN_MODBUS=" + String(en_modbus);
   } else if (comando == "DVL+QMODBUS") {
-    // Volcamos a Serial y devolvemos un breve resumen
-    modbus_print_frames();
-    respuesta = "[OK] Ver detalle por Serial";
+    respuesta = modbus_get_frames_summary();
   } else if (comando == "DVL+QFIL") {
     respuesta =
         "FIL0=" + String(filterADC[0][0]) + "," + String(filterADC[0][1]) +
@@ -555,6 +727,55 @@ String procesarComando(String comando) {
   } else if (comando == "DVL+QALI") {
     respuesta = "ALISADO=" + String(cantMed);
 
+  /* MOTOR DE EVENTOS (MICRO-PLC) */
+  } else if (comando.startsWith("DVL+SEVT=")) {
+    String arg = comando.substring(9);
+    int firstComma = arg.indexOf(',');
+    if (firstComma != -1) {
+      int id = arg.substring(0, firstComma).toInt();
+      String resto = arg.substring(firstComma + 1);
+      String err = "";
+      if (configurarEvento(id, resto, err)) {
+        respuesta = ">> EVENTO EV" + String(id) + " CONFIGURADO OK";
+      } else {
+        respuesta = "[ERR] " + err;
+      }
+    } else {
+      respuesta = "[ERR] Formato incorrecto. Uso: DVL+SEVT=<id>,<en>,<src>,<op>,<th>,<ton>,<act>,<trg> o DVL+SEVT=<id>,0";
+    }
+
+  } else if (comando.startsWith("DVL+QEVT=")) {
+    int id = comando.substring(9).toInt();
+    respuesta = obtenerConfiguracionEvento(id);
+
+  } else if (comando == "DVL+EVT_STATUS") {
+    extern float ADCValue[2];
+    respuesta = obtenerEstadoEventos(leer_tension_principal(), leer_tension_backup(), ADCValue[0], ADCValue[1]);
+
+  /* DISPARADORES POR FECHA Y HORA (DT0..DT3 PARA MOTOR DE EVENTOS) */
+  } else if (comando.startsWith("DVL+SDT=")) {
+    String arg = comando.substring(8);
+    int firstComma = arg.indexOf(',');
+    if (firstComma != -1) {
+      int id = arg.substring(0, firstComma).toInt();
+      String resto = arg.substring(firstComma + 1);
+      String err = "";
+      if (configurarDisparadorFechaHora(id, resto, err)) {
+        respuesta = ">> DISPARADOR DT" + String(id) + " CONFIGURADO OK (" + obtenerDisparadorFechaHora(id) + ")";
+      } else {
+        respuesta = "[ERR] " + err;
+      }
+    } else {
+      respuesta = "[ERR] Formato incorrecto. Uso: DVL+SDT=<0..3>,<YYYY-MM-DD HH:MM:SS>[,<tz>] (o HH:MM:SS[,<tz>] o 0 para desactivar)";
+    }
+
+  } else if (comando.startsWith("DVL+QDT=")) {
+    int id = comando.substring(8).toInt();
+    respuesta = obtenerDisparadorFechaHora(id);
+
+  } else if (comando == "DVL+QDT") {
+    respuesta = obtenerTodosDisparadoresFechaHora();
+
   } else if (comando == "DVL+RESET") {
     respuesta = ">> Reiniciando dispositivo...";
     DVL_PRINTLN(respuesta); // Lo mostramos antes del reset
@@ -563,6 +784,7 @@ String procesarComando(String comando) {
   } else if (comando == "DVL+EXP_RESET") {
     respuesta = ">> Reiniciando expansora...";
     Serial.println(respuesta);
+    pinMode(SENSOR_POWER_PIN, OUTPUT);
     digitalWrite(SENSOR_POWER_PIN, LOW);  // Apaga la expansora
     delay(1000);                          // Espera 1 segundo
     digitalWrite(SENSOR_POWER_PIN, HIGH); // Vuelve a encenderla
@@ -570,6 +792,9 @@ String procesarComando(String comando) {
     /*COMANDOS DE CONSULTA*/
   } else if (comando == "DVL+QTIME") {
     respuesta = "TIME=" + String(publishInterval);
+
+  } else if (comando == "DVL+QKA") {
+    respuesta = "KEEP_ALIVE=" + String(keepAliveInterval);
 
   } else if (comando == "DVL+QFINI") {
     respuesta = "START_MARKER=" + startMarker;
@@ -595,11 +820,6 @@ String procesarComando(String comando) {
     preferences.end();
     respuesta = "EN_SENSOR=" + String(en_sensor);
 
-  } else if (comando == "DVL+QFIL") {
-    respuesta =
-        "FIL0=" + String(filterADC[0][0]) + "," + String(filterADC[0][1]) +
-        " | FIL1=" + String(filterADC[1][0]) + "," + String(filterADC[1][1]);
-
   } else if (comando == "DVL+QEN_SERIAL") {
     preferences.begin("enables", true);
     en_serial = preferences.getUInt("serial", 0);
@@ -608,6 +828,9 @@ String procesarComando(String comando) {
 
   } else if (comando == "DVL+QBAUD") {
     respuesta = "BAUD=" + String(serialBaud);
+
+  } else if (comando == "DVL+QPARITY_MODBUS") {
+    respuesta = "PARITY_MODBUS=" + String(obtenerParidadModbus());
 
   } else if (comando == "DVL+QEN_BLE") {
     preferences.begin("enables", true);
@@ -632,6 +855,9 @@ String procesarComando(String comando) {
     modemDebugLevel = (uint8_t)preferences.getUInt("modem_dbg", 0);
     preferences.end();
     respuesta = "DBG_MODEM=" + String(modemDebugLevel);
+
+  } else if (comando == "DVL+QDBG_BLE") {
+    respuesta = "DBG_BLE=" + String(bleDebugLevel.load());
 
   } else if (comando == "DVL+QMODEM_TECH") {
     preferences.begin("enables", true);

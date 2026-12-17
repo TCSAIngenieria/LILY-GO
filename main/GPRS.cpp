@@ -1,5 +1,7 @@
 #include "GPRS.h"
 #include "Debug.h"
+#include "ClockSync.h"
+#include "esp_task_wdt.h"
 #include <PubSubClient.h>
 #include <time.h>
 #include <sys/time.h>
@@ -26,6 +28,7 @@ static unsigned long modeWindowStart = 0;
 static unsigned long lastCheckConnected = 0;
 static int initFailCount = 0;
 static int failedFullCycles = 0;
+static int noAtResponseCount = 0;
 
 const unsigned long checkInterval = 3000;       // Sondeo de registro cada 3 segundos
 const unsigned long modeWindowTimeout = 45000;  // 45 segundos de espera por tecnologia antes de rotar
@@ -37,8 +40,6 @@ const unsigned long modeWindowTimeout = 45000;  // 45 segundos de espera por tec
 int currentModeIndex = 0;
 static String activeTechDetected = "";
 
-static time_t internalTime = 0;
-
 // ==================== Implementacion de ModemDebugStream ====================
 
 int ModemDebugStream::available() {
@@ -47,11 +48,16 @@ int ModemDebugStream::available() {
 
 int ModemDebugStream::read() {
   int c = _stream.read();
-  if (c >= 0 && modemDebugLevel >= 2) {
+  if (c >= 0) {
     if (c == '\n') {
       _rxLine.trim();
       if (_rxLine.length() > 0) {
-        DVL_PRINTF("[AT << %lu ms] %s\n", millis(), _rxLine.c_str());
+        if (_rxLine.startsWith("*PSUTTZ:") || _rxLine.startsWith("+CNTP:")) {
+          clockTimeNotice(_rxLine);
+        }
+        if (modemDebugLevel >= 2) {
+          DVL_PRINTF("[AT << %lu ms] %s\n", millis(), _rxLine.c_str());
+        }
       }
       _rxLine = "";
     } else if (c != '\r') {
@@ -175,6 +181,7 @@ void forceModemTechReconfig() {
   lastConnectAttempt = 0;
   modeWindowStart = 0;
   failedFullCycles = 0;
+  noAtResponseCount = 0;
   mqtt.disconnect();
   if (modemTechMode == 1) currentModeIndex = 0;
   else if (modemTechMode == 2) currentModeIndex = 1;
@@ -183,6 +190,7 @@ void forceModemTechReconfig() {
 }
 
 void notifyModemReset() {
+  clockModemReset();
   isModemReady = false;
   isModemConnected = false;
   isGprsActive = false;
@@ -190,6 +198,7 @@ void notifyModemReset() {
   activeTechDetected = "";
   lastConnectAttempt = 0;
   modeWindowStart = 0;
+  noAtResponseCount = 0;
   mqtt.disconnect();
 }
 
@@ -302,23 +311,69 @@ void modemPowerOff() {
   digitalWrite(PWR_PIN, LOW);
 }
 
+static bool waitModemPowerOff(unsigned long timeoutMs) {
+  unsigned long start = millis();
+  unsigned long lastProbe = 0;
+  String rxBuf = "";
+
+  while (millis() - start < timeoutMs) {
+    while (modemStream.available()) {
+      char c = modemStream.read();
+      rxBuf += c;
+      if (rxBuf.length() > 160) {
+        rxBuf = rxBuf.substring(rxBuf.length() - 80);
+      }
+      if (rxBuf.indexOf("NORMAL POWER DOWN") != -1) {
+        DVL_PRINTLN("[MODEM] Confirmado URC NORMAL POWER DOWN.");
+        return true;
+      }
+    }
+
+    // Tras 1500 ms del pulso de apagado, verificar cada 1 s si ya dejo de responder AT
+    if (millis() - start >= 1500 && millis() - lastProbe >= 1000) {
+      lastProbe = millis();
+      esp_task_wdt_reset();
+      if (!isModemOn()) {
+        DVL_PRINTLN("[MODEM] Apagado fisico confirmado (sin respuesta AT).");
+        return true;
+      }
+    }
+    delay(50);
+  }
+  return !isModemOn();
+}
+
 void modemRestart() {
   DVL_PRINTLN("[MODEM] Iniciando reinicio de hardware...");
+  esp_task_wdt_reset();
   if (isModemOn()) {
     DVL_PRINTLN("[MODEM] Apagando modem...");
     modemPowerOff();
-    delay(2000);
+    bool poweredOff = waitModemPowerOff(12000);
+    if (!poweredOff) {
+      DVL_PRINTLN("[MODEM] Sigue respondiendo tras PWR_PIN. Intentando apagado por AT+CPOWD=1...");
+      SerialAT.println("AT+CPOWD=1");
+      poweredOff = waitModemPowerOff(8000);
+    }
+    if (poweredOff) {
+      // Datasheet SIM7000G: esperar reposo minimo (~2s) entre apagado y re-encendido
+      delay(2000);
+    } else {
+      DVL_PRINTLN("[MODEM] ALERTA: No se pudo confirmar apagado fisico del modem.");
+    }
   } else {
     DVL_PRINTLN("[MODEM] El modem no respondia, omitiendo apagado seguro.");
   }
+  esp_task_wdt_reset();
   asegurarModemEncendido();
+  esp_task_wdt_reset();
   notifyModemReset();
 }
 
 bool isModemOn() {
   // Limpiamos el buffer del puerto serie
-  while (SerialAT.available()) {
-    SerialAT.read();
+  while (modemStream.available()) {
+    modemStream.read();
   }
 
   // Hacemos hasta 3 intentos rápidos de enviar AT
@@ -330,8 +385,8 @@ bool isModemOn() {
     unsigned long start = millis();
     String response = "";
     while (millis() - start < 400) {
-      if (SerialAT.available()) {
-        char c = SerialAT.read();
+      if (modemStream.available()) {
+        char c = modemStream.read();
         response += c;
         if (response.indexOf("OK") != -1) {
           if (modemDebugLevel >= 2) {
@@ -355,10 +410,11 @@ void asegurarModemEncendido() {
 
   DVL_PRINTLN("[MODEM] El modem no responde. Intentando encender (Toggle 1)...");
   modemPowerOn();
+  delay(2000);  // Tiempo minimo de arranque del SIM7000G antes del primer sondeo AT
 
-  // Esperar a que arranque y verificar
+  // Esperar hasta 10s adicionales a que inicialice la UART (arranque en frio ~5-8s)
   unsigned long start = millis();
-  while (millis() - start < 5000) {
+  while (millis() - start < 10000) {
     if (isModemOn()) {
       DVL_PRINTLN("[MODEM] Modem encendido exitosamente (Toggle 1).");
       return;
@@ -366,11 +422,12 @@ void asegurarModemEncendido() {
     delay(500);
   }
 
-  DVL_PRINTLN("[MODEM] Sigue sin responder. Posiblemente estaba encendido pero colgado y el primer Toggle lo apago. Intentando Toggle 2...");
+  DVL_PRINTLN("[MODEM] Sigue sin responder tras 12s. Posiblemente estaba encendido pero colgado y el primer Toggle lo apago. Intentando Toggle 2...");
   modemPowerOn();
+  delay(2000);
 
   start = millis();
-  while (millis() - start < 5000) {
+  while (millis() - start < 10000) {
     if (isModemOn()) {
       DVL_PRINTLN("[MODEM] Modem encendido exitosamente (Toggle 2).");
       return;
@@ -416,90 +473,6 @@ void printModemInfo(TinyGsm &modem, String &res) {
     DVL_PRINTLN(res);
   }
   res = "";
-}
-
-// ==================== Sincronizacion de Reloj NTP ====================
-
-bool updateClockFromNTP(TinyGsm &modem) {
-  String res;
-  DVL_PRINTLN("[NTP] Solicitando sincronizacion...");
-  modem.sendAT("+CNTP=\"pool.ntp.org\",0");
-  if (modem.waitResponse(1000L, res) == 1) {
-    if (modemDebugLevel >= 1) DVL_PRINTLN("[NTP-DBG] Respuesta +CNTP: " + res);
-  }
-  res = "";
-
-  // Ejecutamos la peticion NTP asincrona del SIM7000
-  modem.sendAT("+CNTP");
-  modem.waitResponse(3000L, res);
-  res = "";
-
-  delay(2000);  // Espera para que la hora se actualice en el modem
-
-  DVL_PRINTLN("[NTP] Leyendo hora desde el modem...");
-  modem.sendAT("+CCLK?");
-
-  if (modem.waitResponse(1000L, res) == 1) {
-    if (modemDebugLevel >= 1) DVL_PRINTLN(res);
-  }
-
-  int index = res.indexOf("+CCLK:");
-  if (index != -1) {
-    int start = res.indexOf("\"", index);
-    int end = res.indexOf("\"", start + 1);
-    if (start != -1 && end != -1) {
-      String clockStr = res.substring(start, end + 1);  // ej: "25/06/03,10:28:55+00"
-      DVL_PRINTLN("[NTP] Hora obtenida: " + clockStr);
-      updateInternalClock(clockStr);
-      res = "";
-      return true;
-    }
-  }
-
-  DVL_PRINTLN("[NTP] No se pudo parsear la hora del modem");
-  return false;
-}
-
-String currentTime = "00/00/00,00:00:00+00";  // formato del modem
-
-void updateInternalClock(String clockString) {
-  struct tm tm;
-  memset(&tm, 0, sizeof(tm));
-
-  // clockString: "25/06/03,10:28:55-12"
-  int yy, MM, dd, hh, mm, ss, tz;
-  char tz_sign = '+';
-  tz = 0;
-
-  if (sscanf(clockString.c_str(), "\"%2d/%2d/%2d,%2d:%2d:%2d%c%2d", &yy, &MM, &dd, &hh, &mm, &ss, &tz_sign, &tz) >= 6) {
-    tm.tm_year = 2000 + yy - 1900;  // Año desde 1900
-    tm.tm_mon = MM - 1;             // Mes 0-11
-    tm.tm_mday = dd;
-    tm.tm_hour = hh;
-    tm.tm_min = mm;
-    tm.tm_sec = ss;
-
-    // Asumimos que mktime trata esta tm como UTC (dado que seteamos el env timezone a 0)
-    time_t t = mktime(&tm);
-
-    // Corregir mediante el uso de huso horario devuelto (tz viene expresado en cuartos de hora)
-    if (tz > 0) {
-      int offsetSecs = tz * 15 * 60;
-      if (tz_sign == '+') {
-        t -= offsetSecs; // El tiempo local le lleva N horas a UTC -> restamos para volver al UTC absoluto
-      } else if (tz_sign == '-') {
-        t += offsetSecs; // El tiempo local atrasa N horas a UTC -> sumamos para volver al UTC absoluto
-      }
-    }
-
-    struct timeval now = { .tv_sec = t };
-    settimeofday(&now, NULL);
-
-    DVL_PRINTLN("[RTC] Reloj interno sincronizado a UTC absoluto:");
-    DVL_PRINTLN(ctime(&t));
-  } else {
-    DVL_PRINTLN("[RTC] Error al parsear +CCLK");
-  }
 }
 
 // ==================== Gestion de Registro en Red Celular ====================
@@ -588,11 +561,17 @@ void updateNetworkConnection(TinyGsm &modem) {
   if (!modeConfigured) {
     DVL_PRINTF("[MODEM] Configurando tecnologia: %s (ventana de busqueda: %lu s)...\n",
                getGSMTech().c_str(), modeWindowTimeout / 1000);
-    applyModemRadioTech(modem, currentModeIndex);
+    bool techOk = applyModemRadioTech(modem, currentModeIndex);
+    if (!techOk && !isModemOn()) {
+      DVL_PRINTLN("[MODEM] Sin respuesta AT al configurar tecnologia (posiblemente apagado). Recuperando modem...");
+      modemRestart();
+      return;
+    }
     preconfigureModemAPN(modem, apn);
     modeConfigured = true;
     modeWindowStart = millis();
     lastConnectAttempt = millis();
+    noAtResponseCount = 0;
     return;
   }
 
@@ -607,6 +586,23 @@ void updateNetworkConnection(TinyGsm &modem) {
   unsigned long totalWindowSec = modeWindowTimeout / 1000;
 
   isModemConnected = modem.isNetworkConnected();
+
+  if (!isModemConnected) {
+    if (!isModemOn()) {
+      noAtResponseCount++;
+      DVL_PRINTF("[MODEM] ALERTA: Sin respuesta AT durante busqueda (%d/3)\n", noAtResponseCount);
+      if (noAtResponseCount >= 3) {
+        DVL_PRINTLN("[MODEM] Modem sin respuesta AT (apagado o bloqueado). Ejecutando recuperacion inmediata...");
+        noAtResponseCount = 0;
+        modemRestart();
+        return;
+      }
+    } else {
+      noAtResponseCount = 0;
+    }
+  } else {
+    noAtResponseCount = 0;
+  }
 
   if (modemDebugLevel >= 1) {
     int16_t csq = modem.getSignalQuality();

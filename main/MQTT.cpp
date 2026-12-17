@@ -20,6 +20,7 @@ extern FOTAClass FOTA;
 
 extern String ident;
 extern String versionado;
+extern uint32_t serialBaud;
 extern Preferences preferences;
 
 extern bool mqttActivo;
@@ -170,16 +171,12 @@ bool publish_mqtt_json(String topic, String jsonPayload) {
 
 String create_mqtt_json_sensor(String topic, String ident,
                                String valor_variable, String fechayhora,
-                               float Vbackup,
-                               float Vprincipal, unsigned long numeroPaquete) {
+                               unsigned long numeroPaquete) {
   StaticJsonDocument<256> doc;
   doc["topic"] = topic;
   doc["ident"] = ident;
   doc["temperatura"] = valor_variable;
   doc["date"] = fechayhora;
-  doc["Tension_backup"] = Vbackup;
-  doc["Tension_principal"] = Vprincipal;
-  doc["Version"] = versionado;
   doc["index"] = numeroPaquete;
 
   char payload[256];
@@ -192,8 +189,8 @@ String create_mqtt_json_serial(String topic, String ident, String S0, String S1,
                                String S6, String S7, String S8, String S9,
                                String S10, String S11, String S12, String S13,
                                String S14, String S15, String fechayhora,
-                               String latitud, String longitud, float Vbackup,
-                               float Vprincipal, unsigned long numeroPaquete) {
+                               String latitud, String longitud,
+                               unsigned long numeroPaquete) {
   StaticJsonDocument<512> doc;
   doc["topic"] = topic;
   doc["ident"] = ident;
@@ -216,42 +213,41 @@ String create_mqtt_json_serial(String topic, String ident, String S0, String S1,
   doc["date"] = fechayhora;
   doc["latitud"] = latitud;
   doc["longitud"] = longitud;
-  doc["Tension_backup"] = Vbackup;
-  doc["Tension_principal"] = Vprincipal;
-  doc["Version"] = versionado;
   doc["index"] = numeroPaquete;
 
-  char payload[512];
+  String payload;
+  payload.reserve(512);
   serializeJson(doc, payload);
-  return String(payload);
+  return payload;
 }
 
 String create_mqtt_json_modbus(String topic, String ident, String fechayhora,
-                               String latitud, String longitud, float Vbackup,
-                               float Vprincipal, unsigned long numeroPaquete) {
-  StaticJsonDocument<512> doc;
+                               String latitud, String longitud,
+                               unsigned long numeroPaquete,
+                               uint8_t frameIdx) {
+  ModbusFrameCfg frame;
+  if (!modbus_get_frame(frameIdx, frame) || !frame.used) return "";
+  DynamicJsonDocument doc(2048);
   doc["topic"] = topic;
   doc["ident"] = ident;
+  doc["baud"] = serialBaud;
+  doc["paridad"] = obtenerParidadModbus();
 
-  // Recorrer las consultas configuradas
-  for (int i = 0; i < MODBUS_MAX_FRAMES; i++) {
-    if (modbus_lastValues[i].length() > 0) {
-      String key = "INDEX" + String(i + 1);
-      doc[key] = modbus_lastValues[i];
-    }
-  }
+  // Un mensaje por consulta; el topic identifica el idx, no el ID del esclavo.
+  doc["consulta"] = modbus_get_request_hex(frameIdx);
+  doc["respuesta"] = modbus_lastValues[frameIdx - 1];
+  doc["datos_hexa"] = modbus_lastData[frameIdx - 1];
+  doc["date_respuesta"] = modbus_lastResponseDate[frameIdx - 1];
 
   doc["date"] = fechayhora;
   doc["latitud"] = latitud;
   doc["longitud"] = longitud;
-  doc["Tension_backup"] = Vbackup;
-  doc["Tension_principal"] = Vprincipal;
-  doc["Version"] = versionado;
   doc["index"] = numeroPaquete;
 
-  char payload[512];
+  String payload;
+  payload.reserve(512);
   serializeJson(doc, payload);
-  return String(payload);
+  return payload;
 }
 
 String create_mqtt_json_adc(String topic, String ident, String fechayhora, float adc0,
@@ -297,16 +293,17 @@ String create_mqtt_json_keepalive(String topic, String ident, String fechayhora,
   doc["RSRP"] = rsrp;
   doc["RSSI"] = rssi;
 
-  char payload[768];
+  String payload;
+  payload.reserve(512);
   serializeJson(doc, payload);
-  return String(payload);
+  return payload;
 }
 
 String create_mqtt_json_ble(String topic, String ident, String fechayhora,
                             const MokoSensorData& data,
                             String latitud, String longitud, float Vbackup,
                             float Vprincipal, unsigned long numeroPaquete) {
-  StaticJsonDocument<2048> doc;
+  DynamicJsonDocument doc(2048);
   
   doc["topic"] = topic;
   if (data.name.length() > 0) doc["name"] = data.name;
@@ -332,15 +329,9 @@ String create_mqtt_json_ble(String topic, String ident, String fechayhora,
 
   // Common or historically present fields (L02S, PaPeR, H4Pro general)
   if (data.rssi != 0) doc["rssi"] = data.rssi;
-  if (data.frameType == 0x81) {
-    if (data.batteryValid) {
-      doc["% bat"] = data.batteryLevel;
-      if (data.batteryMv > 0) doc["battery_mv"] = data.batteryMv;
-    }
-  } else {
-    if (data.batteryLevel > 0) doc["% bat"] = data.batteryLevel;
-    if (data.batteryMv > 0) doc["battery_mv"] = data.batteryMv;
-  }
+  // Tension original del anuncio; el porcentaje se calcula en la plataforma.
+  if (data.batteryMv > 0 && data.batteryMv != UINT16_MAX)
+    doc["battery_mv"] = data.batteryMv;
   if (data.rangingData != 0) doc["ranging"] = data.rangingData;
   if (data.advInterval > 0) doc["adv_int"] = data.advInterval;
   if (data.deviceType != 0) doc["dev_type"] = data.deviceType;
@@ -377,7 +368,6 @@ String create_mqtt_json_ble(String topic, String ident, String fechayhora,
     case 0x81:
       doc["ibeacon_uuid"] = data.ibeaconUuid;
       if (data.hasMotionStatus) doc["pir_motion"] = data.motion == 1;
-      doc["battery_valid"] = data.batteryValid;
       break;
     default:
       // If no specific MOKO frame type is set, it might be an older sensor
@@ -394,7 +384,16 @@ String create_mqtt_json_ble(String topic, String ident, String fechayhora,
     doc["Accel_Z"] = data.accelZ;
   }
 
-  char payload[2048];
+  if (doc.overflowed()) {
+    DVL_PRINTLN("No se pudo construir el JSON BLE.");
+    return String();
+  }
+
+  String payload;
+  if (!payload.reserve(measureJson(doc) + 1)) {
+    DVL_PRINTLN("No hay memoria para serializar el JSON BLE.");
+    return String();
+  }
   serializeJson(doc, payload);
-  return String(payload);
+  return payload;
 }

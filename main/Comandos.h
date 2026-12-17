@@ -13,4 +13,9 @@ void escucharComandos();
 void guardarConfiguracionParser();
 void cargarConfiguracionParser();
 
+// Configuracion compartida de UART2 y paridad guardada para Modbus.
+void cargarConfiguracionUART2();
+bool iniciarUART2(bool modoModbus);
+const char *obtenerParidadModbus();
+
 #endif

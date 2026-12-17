@@ -3,7 +3,7 @@
 
 
 #define MAX_PACKETS 1440
-#define MAX_PACKET_SIZE 512
+#define MAX_PACKET_SIZE 2048
 
 
 #include <Arduino.h>
@@ -21,6 +21,7 @@ bool flash_buffer_empty();
 extern String ultimaLat;
 extern String ultimaLon;
 extern String apn;
+extern unsigned long keepAliveInterval;
 
 // Guarda un paquete JSON en el buffer flash (no bloqueante)
 bool flash_save_packet(const char* json);

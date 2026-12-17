@@ -79,13 +79,40 @@ El dispositivo cuenta con un diseño de firmware modular habilitable bajo demand
 *   Se incluye un comando de reinicio físico de la expansora (`DVL+EXP_RESET`) mediante el pin `SENSOR_POWER_PIN`.
 
 ### 4.3 Red de Sensores Bluetooth (BLE Moko)
-*   Escaneo continuo de balizas BLE usando el controlador `NimBLE` de alta eficiencia.
-*   Decodificación nativa de tramas propietarias del fabricante **Moko** (modelos de sensores `L02S`, `PaPeR`, `H4Pro`).
-*   Extracción dinámica de: nivel de batería de los tags, temperatura, humedad relativa, estado de movimiento, aceleración en 3 ejes (X, Y, Z) e información de proximidad (UUID/Major/Minor).
+*   `V08.00.00`: escaneo asíncrono de balizas BLE en ventanas de 5 segundos con pausa de 300 ms entre ventanas, intervalo de 100 ms y escucha de 40 ms (~40% de *duty cycle* para coexistencia con WiFi), `setMaxResults(64)` y sincronización `onScanEnd`/mutex (sin `stop()` concurrente en `EN_BLE=0` y con pausa automática durante FOTA WiFi).
+*   Decodificación nativa de tramas propietarias del fabricante **Moko** (modelos de sensores `L02S`, `PaPeR`, `H4Pro` y `MOKO Door`).
+*   En H4 Pro, el anuncio cuyo nombre contiene `DVL` o `PaPeR` (o `MK` únicamente si trae una trama válida `620A`/`EA01`/`FEAB`) queda asociado a la MAC en una caché LRU persistente de 32 dispositivos y habilita la publicación de todas sus tramas válidas (`0x40`, `0x50`, `0x60` y `0x70`). Para evitar sobreescrituras en el broker/servidor, los sensores multi-UUID resuelven el subtópico descriptivo por UUID (`DVL/LILY-GO/<ID>/BLE/<MAC>/INFO`, `/IBEACON`, `/ACCEL`, `/TH`), mientras que los mono-UUID (`EA01` y `620A`) conservan `DVL/LILY-GO/<ID>/BLE/<MAC>`.
+*   La primera lectura válida tras habilitar BLE se publica inmediatamente al cerrar la primera ventana; las lecturas posteriores se publican al cumplirse `DVL+STIME` conservando en RAM la última lectura por `MAC + frameType + UUID` del período y limpiando la lista tras el envío (un período sin nuevas lecturas no repite el anterior).
+*   Para cualquier parser con puerta válida (`EA01` y `MOKO Door 620A`), la primera lectura establece una referencia por MAC sin publicación inmediata (con tabla LRU de hasta 32 MACs). Las transiciones posteriores se publican de inmediato, alimentan a `MotorEventos` sin demora y evitan duplicar el envío si coinciden con el mismo tick de `STIME`. Deshabilitar BLE (`EN_BLE=0`) limpia pendientes, referencias y cachés temporales.
+*   Tanto en cambios de puerta como en reportes periódicos, `date` corresponde al armado del JSON. Sin MQTT, se usa la cola Flash existente.
+*   `DVL+DBG_BLE=0/1/2` y `DVL+QDBG_BLE` controlan diagnóstico persistido en NVM: `0` apagado salvo errores, `1` muestra una línea por MAC aceptada cada 15 s (priorizando la trama con `battery_mv` válido), `2` agrega BLE visibles por MAC/ventana (hasta 64 por ventana). El parser tentativo de 7 bytes queda deshabilitado.
+*   Extracción dinámica de: tensión de batería de los tags en mV, temperatura, humedad relativa, estado de movimiento, aceleración en 3 ejes (X, Y, Z) e información de proximidad (UUID/Major/Minor).
+
+### 4.3.1 Batería BLE: tensión original para cálculo en plataforma
+
+La Lily extrae y publica `battery_mv` en EA01/LS02, FEAB/H4 (tramas
+`0x40`/`0x60`/`0x70`) y Manufacturer `620A`/Door (en `620A` con cota de sanidad
+`1000..15000 mV`). Se conserva el valor original del anuncio, sin curvas,
+porcentajes ni compensaciones por química. La plataforma asocia cada sensor a
+sus pilas y calcula el porcentaje.
+
+El JSON BLE deja de publicar `% bat` y `battery_valid` (**cambio `MAJOR` en
+`V08.00.00`** respecto a `V07.xx`). `battery_mv` se publica si es distinto de
+`0` y `0xFFFF`; si la trama no informa tensión se omite. H4 `0x50` no informa ni
+hereda batería de otras tramas.
+
+**Integración con eventos:** `BLE_BAT` en `MotorEventos` pasa a recibir y
+evaluar la tensión en **milivoltios (`mV`)** (ej. `BLE_BAT < 2500`). Cada
+entrada en `bleTable` incluye un indicador `hasBat`: mientras no se reciba una
+trama con `battery_mv` válido, las reglas `BLE_BAT` no se evalúan para evitar
+falsas alarmas con `0`.
 
 ### 4.4 Canal de Telemetría Modbus RTU
 *   Implementación de comandos Modbus Master sobre el puerto serial secundario.
-*   Soporta hasta **5 tramas de consulta** concurrentes configurables por el usuario (especificando ID de esclavo, código de función Modbus [0x03, 0x04, etc.], dirección de registro y cantidad de registros).
+*   Permite configurar hasta **25 consultas** (`idx` 1-25), ejecutadas secuencialmente: una cada 2 segundos como mínimo y 200 ms de espera de respuesta. Cada consulta identifica ID de esclavo, función, dirección inicial y cantidad.
+*   Cada consulta conserva su última respuesta válida en RAM y publica un JSON por `idx` cuando se cumple `DVL+STIME`. Se siguen consultando los esclavos entre publicaciones, pero las respuestas intermedias no se publican. Con MQTT conectado, el reporte periódico se publica directamente; sin conexión, se guarda en la cola flash existente. El keep-alive tiene su intervalo independiente mediante `DVL+SKA`.
+*   Baud compartido de UART2 mediante `DVL+SBAUD`; paridad Modbus persistente mediante `DVL+SPARITY_MODBUS=NONE|EVEN|ODD`, consultable con `DVL+QPARITY_MODBUS`. Cada comando conserva el otro parámetro. Modbus utiliza 8N1, 8E1 u 8O1; serial común utiliza 8N1.
+*   Conserva en RAM la última respuesta válida de cada consulta, sus datos y fecha UTC de recepción. Los fallos de lectura no reemplazan estos valores. Reiniciar, reconfigurar o borrar una consulta limpia su lectura; cambiar baud o paridad limpia las lecturas de todas las consultas. Los paquetes históricos guardados en flash se conservan.
 *   *Exclusión Mutua:* La habilitación de Modbus (`en_modbus=1`) apaga de forma segura el módulo Serial Secundario ordinario para evitar conflictos en la UART2 compartida.
 
 ### 4.5 Módulo de Lectura Analógica (ADC)
@@ -96,9 +123,24 @@ El dispositivo cuenta con un diseño de firmware modular habilitable bajo demand
 *   **Filtros de Descarte:** Umbrales mínimos configurables. Si la lectura es inferior a un valor umbral, el firmware la sustituye por un valor estático por defecto (útil para eliminar ruido en cero).
 *   **Alisado (Promedio Móvil):** Muestreo acumulado (por defecto de 50 mediciones) antes de publicar un dato estabilizado.
 
+### 4.6 Motor de Eventos Programable (Micro-PLC)
+*   Evaluador determinístico de **4 reglas** (`EV0` a `EV3`) ejecutado cada `100 ms` con persistencia en Flash NVS (`Preferences`) y temporizador de confirmación continua **TON** (`0` a `86400` segundos).
+*   **Fuentes soportadas (`<src>`):**
+    *   Alimentación y ADC: `VPRIN` (`GPIO36`), `VBACK` (`GPIO35`), `ADC0` (`GPIO34`), `ADC1` (`GPIO39`).
+    *   Digitales y enlace: `DI1` (`GPIO13`), `DI2` (`GPIO14`), `COMM` (estado MQTT).
+    *   Sensores cableados: `TEMP` (DS18B20) y `S0`..`S15` (expansora serial).
+    *   Sensores inalámbricos BLE Moko (con filtrado opcional por dirección MAC completa o últimos 4 caracteres hex `:<mac>`): `BLE_DOOR[:<mac>]`, `BLE_MOV[:<mac>]`, `BLE_TEMP[:<mac>]`, `BLE_HUM[:<mac>]`, `BLE_BAT[:<mac>]`.
+    *   Salud ESP32: `TEMP_MCU`, `HEAP`, `BTN` (`GPIO0`).
+    *   Disparadores horarios (`DT0` a `DT3` configurables por `DVL+SDT=<0..3>,<fecha_hora|0>[,<tz>]`): admiten fecha puntual (`YYYY-MM-DD HH:MM:SS`), horario diario (`HH:MM:SS`), comodines (`*`) y franja horaria opcional `,<tz>` respecto a UTC (`-12`..`+14`, ej. `-3`, default `0` = UTC), manteniendo el RTC y MQTT en UTC.
+*   **Acciones y rearme:** `MQTT`, `OUT:<pin>:HIGH`, `OUT:<pin>:LOW`, `OUT:<pin>:PULSE:<seg>`, `CYCLE_PWR` (`GPIO23`) y `RESTART`; con modos `ONESHOT` y `REPEAT:<seg>`. Configurables mediante `DVL+SEVT`, `DVL+QEVT` y `DVL+EVT_STATUS`.
+
+### 4.7 Sincronización de Reloj UTC (`ClockSync`)
+*   Módulo unificado (`ClockSync.h/.cpp`) encargado de mantener el RTC del ESP32 estrictamente en **UTC** sin depender de `+CCLK` ni zonas horarias NITZ locales del módem.
+*   En modo celular (`GSM`) opera de forma **no bloqueante** con jerarquía de fuentes `RED (*PSUTTZ) < GPS < NTP (+CNTP modo 1)`. Al validar `+CNTP:` vía URC en UTC puro, aplica reintento cada `60 s` ante fallo y resincronización cada `8 horas` tras éxito. En modo `WiFi` opera en paralelo mediante `updateClockFromNTP_wifi()` en `Fechayhora.cpp`.
+
 ## 5. Protocolo de Telemetría (MQTT JSON Payloads)
 
-Todos los reportes periódicos enviados al Broker MQTT (tópico base: `DVL/LILY-GO/<IDENTIFICADOR>`) se estructuran en formato JSON. Dependiendo de los módulos activos, el firmware transmite diferentes payloads:
+Todos los reportes periódicos enviados al Broker MQTT (tópico base: `DVL/LILY-GO/<ID_LILY>`) se estructuran en formato JSON. Dependiendo de los módulos activos, el firmware transmite diferentes payloads:
 
 ### 5.1 Payload Estándar / Serial Secundario
 ```json
@@ -112,9 +154,6 @@ Todos los reportes periódicos enviados al Broker MQTT (tópico base: `DVL/LILY-
   "date": "2026-06-04 16:04:00",
   "latitud": "-34.6037",
   "longitud": "-58.3816",
-  "Tension_backup": 4.15,
-  "Tension_principal": 12.2,
-  "Version": "V04.01.02",
   "index": 482
 }
 ```
@@ -122,22 +161,42 @@ Todos los reportes periódicos enviados al Broker MQTT (tópico base: `DVL/LILY-
 ### 5.2 Payload Modbus RTU
 ```json
 {
-  "topic": "DVL/LILY-GO/OBU_123",
+  "topic": "DVL/LILY-GO/OBU_123/MODBUS/3",
   "ident": "OBU_123",
-  "INDEX1": "0103020A4C",
-  "INDEX2": "010304001F002A",
+  "baud": 4800,
+  "paridad": "EVEN",
+  "consulta": "01 03 00 24 00 02 84 00",
+  "respuesta": "01 03 04 17 EB 06 99 4C 79",
+  "datos_hexa": "17EB0699",
+  "date_respuesta": "2026-06-04 16:03:55",
   "date": "2026-06-04 16:04:00",
   "latitud": "-34.6037",
   "longitud": "-58.3816",
-  "Tension_backup": 4.12,
-  "Tension_principal": 12.0,
-  "Version": "V04.01.02",
   "index": 483
 }
 ```
 
+Cada consulta configurada se publica por separado en
+`DVL/LILY-GO/<ID_LILY>/MODBUS/<idx>`. El sufijo es la ranura de consulta,
+no el ID del dispositivo. En el ejemplo, idx 3 consulta al dispositivo ID 1.
+Consultas idénticas o dirigidas al mismo dispositivo tienen mensajes independientes.
+El receptor debe adaptar su interpretación de los tópicos y campos al nuevo formato;
+los paquetes históricos pendientes conservan el formato con que fueron guardados.
+
+`consulta` y `respuesta` incluyen las tramas completas con CRC y espacios.
+`datos_hexa` contiene solamente los bytes de datos, en mayúsculas y sin espacios.
+La Lily no interpreta el tipo numérico ni reordena palabras: esa conversión
+corresponde a la plataforma. `date_respuesta` indica el momento de recepción de
+la última respuesta válida; `date`, el armado del mensaje. Ante timeout, CRC
+incorrecto, longitud incorrecta, excepción o ID no coincidente se conserva la
+lectura válida anterior. Sin lectura válida previa, respuesta, datos y fecha
+se publican vacíos. Una lectura válida recibida sin fecha de reloj admisible
+(2024-2099) se guarda con `date_respuesta` vacía, sin completarla retroactivamente.
+
+El límite offline en Flash SPIFFS coincide con el buffer MQTT (**2047 bytes** de contenido por mensaje, `MAX_PACKET_SIZE = 2048`), con vaciado por lotes no bloqueante al reconectar y limpieza previa de RX antes de cada transmisión Modbus RTU.
+
 ### 5.3 Payload de Diagnóstico (Keep-Alive)
-Emitido con información técnica del módem y estado de la red celular:
+Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<seg>` / `DVL+QKA` (**900 segundos** por defecto), con información técnica del módem y estado de la red celular:
 ```json
 {
   "topic": "DVL/LILY-GO/OBU_123",
@@ -145,7 +204,9 @@ Emitido con información técnica del módem y estado de la red celular:
   "date": "2026-06-04 16:04:00",
   "latitud": "-34.6037",
   "longitud": "-58.3816",
-  "Version": "V04.01.02",
+  "Tension_principal": 5.08,
+  "Tension_backup": 4.208701,
+  "Version": "V08.00.00",
   "reboot_count": 12,
   "conn_type": "GPRS",
   "conn_detail": "SIM7000 LTE-M",
@@ -155,6 +216,26 @@ Emitido con información técnica del módem y estado de la red celular:
   "RSRQ": "-11.0",
   "RSRP": "-95.0",
   "RSSI": "-78.0"
+}
+```
+
+Solo en el JSON keep alive se incluyen `Tension_principal` (`GPIO36/SOLAR_IN`), `Tension_backup` y `Version`. Si `Tension_principal` supera `4.5 V`, `leer_tension_backup()` devuelve `4.208701 V` de forma unificada tanto para `keep-alive` como para `VBACK` del Motor de Eventos y `DVL+EVT_STATUS`, porque en esa condición no puede medirse la pila por `GPIO35/VVBAT`; de lo contrario se usa la lectura real de `GPIO35`. Los JSON `DS18B20`, `SERIAL`, `MODBUS`, `BLE` y `/ADC` omiten tensiones y versión. Los paquetes ya guardados conservan el valor que tenían al generarse.
+
+### 5.4 Payload de Eventos (Micro-PLC)
+Transmitido de inmediato al cumplirse la condición y temporizador TON de alguna regla (`EV0..EV3`) bajo el tópico `DVL/LILY-GO/<ID_LILY>/EVENTOS` (o encolado en Flash SPIFFS si no hay conexión MQTT):
+```json
+{
+  "ident": "OBU_123",
+  "status": "event-triggered",
+  "event_id": 0,
+  "date": "2026-11-20 14:30:05",
+  "src": "BLE_TEMP:D47DA699A56B",
+  "ble_mac": "D47DA699A56B",
+  "val": 29.4,
+  "op": ">",
+  "threshold": 28.0,
+  "ton": 10,
+  "action": "MQTT"
 }
 ```
 
@@ -216,6 +297,6 @@ Para la puesta en marcha inicial del dispositivo o en caso de fallos de red en c
 
 ## 8. Interfaz de Comandos de Control (CLI / MQTT)
 
-El dispositivo responde a comandos enviados de forma directa por el puerto Serial Principal (UART0) o de forma remota a través del tópico MQTT de entrada `DVL/LILY-GO/<IDENTIFICADOR>/COMANDOS`. Las respuestas se publican en el tópico `/RESPUESTA` o por terminal.
+El dispositivo responde a comandos enviados de forma directa por el puerto Serial Principal (UART0) o de forma remota a través del tópico MQTT de entrada `DVL/LILY-GO/<ID_LILY>/COMANDOS`. Las respuestas se publican en el tópico `/RESPUESTA` o por terminal.
 
-La lista detallada de los comandos operativos, ejemplos de uso y retornos esperados se encuentra completamente documentada en el archivo de referencia técnica: [main/COMANDOS.md](file:///c:/Users/slerotich/Documents/GitHub/LILY-GO/main/COMANDOS.md).
+La lista detallada de los comandos operativos, ejemplos de uso y retornos esperados se encuentra completamente documentada en el archivo de referencia técnica: [main/COMANDOS.md](main/COMANDOS.md).

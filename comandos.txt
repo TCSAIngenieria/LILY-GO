@@ -27,6 +27,7 @@ Este documento detalla todos los comandos disponibles en el sistema, su sintaxis
 | `DVL+SFFIN=<marker>` | Establece el marcador de fin de la trama de datos. | `DVL+SFFIN=\r` |
 | `DVL+SPARSE=<char>` | Establece el carácter separador de campos en la trama. | `DVL+SPARSE=;` |
 | `DVL+STIME=<seg>` | Establece el intervalo de publicación de datos (en segundos). | `DVL+STIME=60` |
+| `DVL+SKA=<seg>` | Establece el intervalo de publicación de la trama Keep Alive en segundos (por defecto `900`). | `DVL+SKA=900` |
 
 ### Habilitaciones (Flags)
 
@@ -35,7 +36,12 @@ Este documento detalla todos los comandos disponibles en el sistema, su sintaxis
 | `DVL+EN_SENSOR` | Habilita la lectura del sensor principal. | `DVL+EN_SENSOR` |
 | `DVL+EN_SERIAL=<0\|1\|2>` | Configura UART2: 0 deshabilitado, 1 lectura normal y 2 bridge/retransmisión. Los modos activos deshabilitan Modbus. | `DVL+EN_SERIAL=1` |
 | `DVL+EN_MODBUS=<1\|0>` | Habilita (`1`) o deshabilita (`0`) la funcionalidad Modbus. Al habilitar, deshabilita `EN_SERIAL`. | `DVL+EN_MODBUS=1` |
-| `DVL+EN_BLE=<1\|0>` | Habilita (`1`) o deshabilita (`0`) el escaneo y publicacion de sensores BLE. Al habilitar, deshabilita sensor, serial y Modbus. | `DVL+EN_BLE=1` |
+| `DVL+EN_BLE=<1\|0>` | Habilita (`1`) o deshabilita (`0`) el escaneo y publicación BLE (convive con `EN_SENSOR`, `EN_SERIAL` y `EN_MODBUS`). Mono-UUID publica en `/BLE/<MAC>`; H4 Pro multi-UUID en `/BLE/<MAC>/<INFO\|IBEACON\|ACCEL\|TH>`. | `DVL+EN_BLE=1` |
+| `DVL+DBG_BLE=<0\|1\|2>` | Guarda diagnóstico BLE en NVM: 0 apagado salvo errores; 1 detalle por MAC aceptada de una ventana cada 15 s; 2 agrega visibles por MAC en cada ventana de 5 s sin tope de MAC. Detalle: nombre, servicio, RSSI y mV si disponibles. | `DVL+DBG_BLE=1` |
+
+BLE V08.00.00: ventanas de 5 s con pausa de 300 ms, escucha 40/100 ms (~40% duty cycle) para coexistencia WiFi, pausa automática durante FOTA WiFi, `setMaxResults(64)` y cierre seguro sin `stop()` concurrente. La primera lectura válida tras habilitar BLE se publica al instante y las siguientes cada `DVL+STIME` (sin repetir períodos vacíos). Puerta EA01/620A: primera lectura solo referencia; cambios posteriores publican de inmediato, alimentan `MotorEventos` sin demora y evitan duplicar en el mismo tick de `STIME`. `EN_BLE=0` limpia pendientes y referencias. Filtro `MK` solo para tramas válidas (`620A`/`EA01`/`FEAB`); H4 mantiene sus 4 subtópicos.
+
+Batería BLE V08.00.00 (cambio MAJOR respecto a V07.xx): la Lily publica únicamente `battery_mv` en mV (en `620A` con rango `1000..15000 mV`), retirando `% bat` y `battery_valid`. `BLE_BAT` en `MotorEventos` pasa a expresarse en **mV** (ej. `< 2500`) y no evalúa reglas hasta recibir una trama con tensión válida.
 
 ### Actualización FOTA
 
@@ -88,17 +94,63 @@ Configura cada cuánto se toma una muestra ADC (multiplicador de 100ms).
 
 Permite definir tramas Modbus para ser consultadas periódicamente.
 
+### Paridad de Modbus
+- `DVL+SPARITY_MODBUS=NONE`, `DVL+SPARITY_MODBUS=EVEN` o `DVL+SPARITY_MODBUS=ODD`: configura la paridad y la guarda. El valor inicial es `NONE`.
+- `DVL+QPARITY_MODBUS`: consulta la paridad guardada; por ejemplo, `PARITY_MODBUS=EVEN`.
+- `DVL+SBAUD=<baud>` cambia la velocidad compartida sin modificar la paridad. Serial común usa 8N1; Modbus usa 8N1, 8E1 o 8O1 según la paridad guardada.
+- El MQTT Modbus incluye `baud` y `paridad`. `datos_hexa` conserva el orden de bytes recibido.
+- Si serial está activo, la paridad Modbus se guarda pero serial sigue en 8N1.
+  Al habilitar Modbus se aplica su paridad guardada. Ambos valores se recuperan
+  tras reiniciar. No se agregan comandos para bits de datos o parada.
+- Un valor distinto de NONE/EVEN/ODD se rechaza sin cambiar la configuración.
+
+Ejemplo: 4800 baud, 8E1 (8 bits, EVEN, 1 bit de parada):
+```text
+DVL+SBAUD=4800
+DVL+SPARITY_MODBUS=EVEN
+DVL+MODBUS=1,1,3,36,2
+DVL+EN_MODBUS=1
+DVL+QBAUD
+DVL+QPARITY_MODBUS
+DVL+QMODBUS
+```
+
 ### Configurar Trama
 - **Sintaxis:** `DVL+MODBUS=idx,ID,FUNC,ADDR,QTY`
-  - `idx`: Índice de la trama (1-5).
+  - `idx`: Índice de la trama (1-25).
   - `ID`: ID del esclavo Modbus.
   - `FUNC`: Código de función.
   - `ADDR`: Dirección de memoria inicial.
   - `QTY`: Cantidad de registros.
 - **Ejemplo:** `DVL+MODBUS=1,1,3,100,2` (Trama 1: Esclavo 1, Función 3, Dirección 100, 2 Registros).
+- Usar decimales sin ceros iniciales o hexadecimal con `0x`. La base automática
+  interpreta un cero inicial como octal: ocho se escribe `8` o `0x08`, no `08`.
+
+El primer parámetro (`idx`) identifica la consulta (1-25) y el sufijo del tópico:
+`DVL/LILY-GO/<ID_EQUIPO>/MODBUS/<idx>`. Se publica un mensaje por consulta,
+incluso si varias consultan al mismo ID Modbus. El primer byte de `consulta`
+identifica al dispositivo. El tópico ya no se identifica por el ID del sensor.
+
+`consulta` contiene la trama TX completa con CRC; `respuesta`, la última trama
+RX válida con CRC; `datos_hexa`, solo sus bytes de datos en hexadecimal compacto;
+`date_respuesta`, la fecha UTC del reloj al recibir esa respuesta válida.
+`date` indica cuándo se armó el mensaje MQTT. Se retiran los campos `addr...`.
+Ante timeout, respuesta de otro ID, CRC o longitud inválidos o excepción, se
+conservan la respuesta válida anterior, sus datos y su fecha. Hasta recibir una
+lectura válida, esos tres campos están vacíos. Si el reloj aún no tiene un año
+admisible (2024-2099), el dato se guarda con fecha vacía. La limpieza por cambio
+de consulta, baud o paridad también limpia su fecha; el histórico flash queda.
+Las lecturas están en RAM y no se recuperan después de reiniciar.
+
+Cada consulta se ejecuta según el polling Modbus, pero publica únicamente al cumplirse `DVL+STIME`. El JSON por idx incluye la última respuesta válida disponible en ese momento. Los cambios intermedios no generan publicaciones; con MQTT conectado se envía directamente y sin conexión se guarda en flash.
+
+Se mantienen 200 ms de espera (con vaciado RX previo a TX y buffer de 256 bytes, validando `qty` según función), polling de 2 s y límite offline ampliado a 2047 bytes por mensaje (`MAX_PACKET_SIZE = 2048`). Los paquetes históricos pendientes mantienen el formato previo.
 
 ### Borrar Trama
 - **Sintaxis:** `DVL+MODBUSCLR=<idx|ALL>`
+- `idx` debe estar entre 1 y 25, tanto para configurar como para borrar. Se
+  valida antes de convertirlo a 8 bits: 0, 26, 257 o texto inválido se rechazan.
+  Solo `ALL` borra todas las consultas.
 - **Ejemplo:** 
   - `DVL+MODBUSCLR=1` (Borra la trama 1).
   - `DVL+MODBUSCLR=ALL` (Borra todas las tramas).
@@ -111,9 +163,15 @@ Estos comandos devuelven el estado actual de las configuraciones.
 
 | Comando | Retorna (Ejemplo) | Descripción |
 | :--- | :--- | :--- |
-| `DVL+VER` | `VERSION=v1.0` | Versión del firmware. |
-| `DVL+Qtime` | `TIME=60` | Intervalo de publicación. |
-| `DVL+QID` | *(Asumido, si existe)* | Consultar ID (no explícito en código revisado, ver `DVL+ID` para setear). |
+| `DVL+VER` | `VERSION=V08.00.00` | Versión del firmware. |
+| `DVL+QTIME` | `TIME=60` | Intervalo de publicación. |
+| `DVL+QKA` | `KEEP_ALIVE=900` | Intervalo de publicación de la trama Keep Alive (segundos). |
+| `DVL+QEVT=<id>` | `EV0=1,VPRIN,<,11.50,30,MQTT,ONESHOT` | Configuración de la regla de evento `<id>` (`0..3`). |
+| `DVL+EVT_STATUS` | *(Tabla por Serial/RESPUESTA)* | Estado en vivo de `EV0..EV3`, `DT0..DT3` y reloj `RTC`. |
+| `DVL+QDT=<id>` | `DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0)` | Programación, franja horaria y estado del disparador fecha/hora `<id>` (`0..3`). |
+| `DVL+QDT` | `RTC=... UTC` / `DT0..DT3` | Hora `RTC` actual en UTC y listado de los 4 disparadores fecha/hora. |
+| `DVL+QBAUD` | `BAUD=4800` | Velocidad compartida de UART2. |
+| `DVL+QPARITY_MODBUS` | `PARITY_MODBUS=EVEN` | Paridad Modbus guardada. |
 | `DVL+QLAT` | `LAT=-34.xxx` | Última latitud configurada. |
 | `DVL+QLONG` | `LONG=-58.xxx` | Última longitud configurada. |
 | `DVL+QFINI` | `START_MARKER=DATA,` | Marcador de inicio. |
@@ -123,7 +181,8 @@ Estos comandos devuelven el estado actual de las configuraciones.
 | `DVL+QEN_SERIAL`| `EN_SERIAL=0` | Estado de puerto serial secundario. |
 | `DVL+QEN_MODBUS`| `EN_MODBUS=1` | Estado de Modbus. |
 | `DVL+QEN_BLE` | `EN_BLE=1` | Estado del escaneo y publicacion de sensores BLE. |
-| `DVL+QMODBUS` | `[OK] Ver detalle por Serial` | Imprime configuración Modbus detallada. |
+| `DVL+QDBG_BLE` | `DBG_BLE=0` | Nivel de diagnóstico BLE activo. |
+| `DVL+QMODBUS` | `[OK] MODBUS#1 ID=0x01 FUNC=0x03 ADDR=0x0064 QTY=0x0002` | Lista la configuración Modbus. |
 | `DVL+QFIL` | `FIL0=...` | Configuración de filtros ADC. |
 | `DVL+QFACTOR` | `FAC0=...` | Configuración de factores ADC. |
 | `DVL+QTADC` | `TIME ADC=10` | Tiempo de muestreo ADC. |
@@ -137,3 +196,46 @@ Cualquier comando que comience con `EXP+` será retransmitido tal cual al puerto
 
 - **Sintaxis:** `EXP+<cualquier_comando>`
 - **Ejemplo:** `EXP+LEER` (Envía "EXP+LEER" a la expansora y devuelve su respuesta).
+
+---
+
+## 6. Motor de Eventos (Micro-PLC) y Disparadores Fecha/Hora
+
+Permite programar hasta **4 reglas determinísticas** (`EV0`..`EV3`, evaluadas cada 100 ms con temporizador TON persistido en NVS) y **4 disparadores por fecha y hora** (`DT0`..`DT3`). Las alertas se publican de inmediato en `DVL/LILY-GO/<ID_EQUIPO>/EVENTOS` (o en Flash si no hay enlace MQTT).
+
+### Configurar Regla de Evento (`DVL+SEVT`)
+- **Sintaxis:** `DVL+SEVT=<id>,<en>,<src>,<op>,<th>,<ton>,<act>,<trg>` (o `DVL+SEVT=<id>,0` para deshabilitar).
+  - `<id>`: Regla `0..3`.
+  - `<en>`: `1` (activa) o `0` (inactiva).
+  - `<src>` (fuentes soportadas):
+    - Alimentación y Analógicos: `VPRIN`, `VBACK`, `ADC0`, `ADC1`.
+    - Digitales y Enlace: `DI1` (`GPIO13`), `DI2` (`GPIO14`), `COMM` (estado MQTT).
+    - Sensores Cableados: `TEMP` (DS18B20), `S0`..`S15` (canales expansora serial).
+    - Sensores BLE Moko (con filtro opcional por MAC completa o últimos 4 hex `:<mac>`): `BLE_DOOR[:<mac>]`, `BLE_MOV[:<mac>]`, `BLE_TEMP[:<mac>]`, `BLE_HUM[:<mac>]`, `BLE_BAT[:<mac>]` (en **mV** desde V08.00.00, ej. `< 2500`).
+    - Salud ESP32: `TEMP_MCU`, `HEAP`, `BTN` (`GPIO0`).
+    - Disparadores Fecha/Hora: `DT0`..`DT3` (alias `TIME0`..`TIME3`, `DATE0`..`DATE3`).
+  - `<op>`: `>`, `<`, `>=`, `<=`, `==`, `!=`.
+  - `<th>`: Umbral numérico.
+  - `<ton>`: Confirmación continua en segundos (`0..86400`).
+  - `<act>`: `MQTT`, `OUT:<pin>:HIGH`, `OUT:<pin>:LOW`, `OUT:<pin>:PULSE:<seg>`, `CYCLE_PWR` (`GPIO23`), `RESTART`.
+  - `<trg>`: `ONESHOT` o `REPEAT:<seg>`.
+- **Ejemplos:**
+  - `DVL+SEVT=0,1,VPRIN,<,11.5,30,MQTT,ONESHOT`
+  - `DVL+SEVT=1,1,BLE_DOOR:F074BFF03C91,==,1,5,OUT:15:PULSE:30,ONESHOT`
+  - `DVL+SEVT=2,1,DT0,==,1,0,OUT:15:PULSE:20,ONESHOT`
+
+### Consultas y Estado del Motor
+- `DVL+QEVT=<0..3>`: Devuelve la regla configurada (`EV<id>=...`).
+- `DVL+EVT_STATUS`: Imprime el estado en vivo de `EV0..EV3`, lecturas actuales, progreso TON, salidas y bloque `DT0..DT3`.
+
+### Configurar y Consultar Disparadores Fecha/Hora (`DVL+SDT` / `DVL+QDT`)
+- **Sintaxis:** `DVL+SDT=<0..3>,<fecha_hora|0>[,<tz>]`
+  - Fecha y hora puntual: `YYYY-MM-DD HH:MM:SS` (o `YYYY-MM-DD HH:MM`).
+  - Horario diario recurrente: `HH:MM:SS` o `HH:MM` (equivale a `*-*-* HH:MM:SS`).
+  - Comodines por campo (`*`): ej. `*-*-01 12:00:00` (día 1 de cada mes).
+  - Franja horaria opcional `,<tz>`: offset respecto a UTC entre `-12` y `+14` (ej. `-3`, `+2`, `-3:30`, `UTC-3`). Si se omite, evalúa en UTC (`0`). El reloj RTC y los payloads MQTT siguen en UTC.
+  - Deshabilitar índice: `DVL+SDT=<0..3>,0` (o `OFF`).
+- **Consultas:** `DVL+QDT=<0..3>` (índice individual, franja y estado `0`/`1`) y `DVL+QDT` (reloj `RTC` actual en UTC + `DT0..DT3`).
+- **Ejemplos:**
+  - `DVL+SDT=0,09:00:00,-3` (dispara a las 09:00 hs UTC-3 / 12:00 hs UTC)
+  - `DVL+SDT=1,2026-11-20 14:30:00` (en UTC)

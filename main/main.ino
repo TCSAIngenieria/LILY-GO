@@ -28,6 +28,7 @@
 #include "GPRS.h"
 #include "MQTT.h"
 #include "Modbus.h"
+#include "MotorEventos.h"
 #include "SerialSecundario.h"
 #include "TensionAlimentacion.h"
 #include "WebServerConfig.h"
@@ -52,7 +53,7 @@ HardwareSerial SensorSerial(2); // UART2
 #define LED_PIN 2
 #define WDT_TIMEOUT 120 // segundos para que reinicie por watchdog
 
-String versionado = "V07.18.01";
+String versionado = "V08.00.00";
 
 /*VARIABLES MQTT*/
 unsigned long ledTimer = 0;
@@ -107,22 +108,14 @@ bool TINY_GSM_USE_WIFI = false; // uso del wifi
 // Control de fases
 bool faseGPS = true;           // Empezamos buscando latitud/longitud
 bool faseGPRS_WIFI = false;    // Activamos GPRS luego del GPS
-bool relojActualizado = false; // Indica si ya se actualizo el reloj desde NTP
 
 /*Tiempo de busqueda de latitud y longitud de GPS al inicio*/
 unsigned long tiempoInicioGPS = 0;
 const unsigned long tiempoLimiteGPS = 1UL * 60UL * 1000UL; // 1 minuto
 
-///*Tiempo de actualizacion de Hora*/
-unsigned long ultimaActualizacionNTP = 0;
-const unsigned long intervaloNTP = 8UL * 60UL * 60UL * 1000UL; // 8 horas
-
-/* Temporizadores para intentos de GPRS y NTP */
+/* Temporizador para intentos de GPRS */
 unsigned long lastGprsConnectAttempt = 0;
 const unsigned long gprsConnectInterval = 10000; // 10 segundos
-
-unsigned long lastNtpSyncAttempt = 0;
-const unsigned long ntpSyncInterval = 10000; // 10 segundos
 
 /*Variables para reinicio de modem si no se inicia bien*/
 int contadorErroresModem = 0;
@@ -139,6 +132,7 @@ unsigned long startAttemptTime = millis();
 unsigned long lastPublish = 0;
 extern unsigned long publishInterval; // intervalo de publicacion del dato //60
                                       // segundos por default//
+extern unsigned long keepAliveInterval; // intervalo de publicacion de keep-alive // 900 seg por default
 unsigned long lastReconnectAttempt = 0;
 
 /*BOToN MODO AP*/
@@ -203,23 +197,15 @@ void setup() {
 
   preferences.begin("enables", true);
   modemDebugLevel = (uint8_t)preferences.getUInt("modem_dbg", 0);
+  uint8_t bleDbg = (uint8_t)preferences.getUInt("ble_dbg", 0);
+  bleDebugLevel.store(bleDbg <= 2 ? bleDbg : 0);
   modemTechMode = (uint8_t)preferences.getUInt("modem_tech", 0);
   preferences.end();
   forceModemTechReconfig();
 
   iniciarSerialModem();
 
-  preferences.begin("serial_cfg", true);
-  serialBaud = preferences.getULong("baud", 4800);
-  preferences.end();
-
-  SensorSerial.setRxBufferSize(2048);
-  SensorSerial.begin(serialBaud, SERIAL_8N1, 32,
-                     33); // PUERTO SERIAL EXTERNO   RX=GPIO32, TX=GPIO33
-
-  // Inicializar Modbus sobre el puerto secundario
-  modbus_begin(&SensorSerial);
-  modbus_load_from_prefs();
+  cargarConfiguracionUART2();
 
   preferences.begin("enables", true);
   en_sensor = preferences.getUInt("sensor", 0);
@@ -236,6 +222,13 @@ void setup() {
     en_serial = 0;
   }
 
+  // UART2: aplica la paridad guardada solo si arranca en modo Modbus.
+  if (!iniciarUART2(en_modbus != 0)) {
+    DVL_PRINTLN("[UART2] ERROR: No se pudo iniciar el puerto secundario.");
+  }
+  modbus_begin(&SensorSerial);
+  modbus_load_from_prefs();
+
   // --- Contador de reinicios y Lectura de AP Mode ---
   preferences.begin("device", false);
   bool forceAP = preferences.getBool("forceAP", false);
@@ -250,12 +243,8 @@ void setup() {
 
   /*CONFIGURACION WIFI*/
   preferences.begin("wifi", true);
-  // ssid = preferences.getString("ssid", "Flash-PaPeR");
-  // password = preferences.getString("password", "Ayanami84");
-  ssid = preferences.getString("ssid", "Invitados");
-  password = preferences.getString("password", "TCinvitados");
-  // ssid = preferences.getString("ssid", "TCSA");
-  // password = preferences.getString("password", "ccreto3236TAM");
+  ssid = preferences.getString("ssid", "");
+  password = preferences.getString("password", "");
   preferences.end();
   if (forceAP) {
     Serial.println("\n===============================================");
@@ -297,6 +286,8 @@ void setup() {
   if (en_modbus) {
     modbus_set_enabled(true);
     en_serial = 0; // Exclusión mutua
+  } else {
+    modbus_set_enabled(false);
   }
 
   if (en_serial) {
@@ -333,6 +324,7 @@ void setup() {
   flash_init();
   initADC();
   initTensionAlimentacion();
+  initMotorEventos();
 
   // Inicializacion del sensor
   sensor->begin();
@@ -356,9 +348,11 @@ void setup() {
   /*CONFIGURACIoN WEB SERVER ADMIN*/
   preferences.begin("mqtt", true);
   MQTT_BROKER = preferences.getString(
-      // "ip", "192.168.7.24"); // ← solo usa este si no hay guardado
-      "ip", "iot.tcsa.com.ar");
-  MQTT_PORT = preferences.getInt("port", 1883); // ← idem
+      // "ip", "192.168.7.24"); // test old ingenieria 
+      "ip", "iot.tcsa.com.ar"); // test y produccion
+  MQTT_PORT = preferences.getInt(
+      // "port", 1884); // test ingenieria
+      "port", 1883); // produccion
   preferences.end();
 
   /*BROKER MQTT*/
@@ -386,9 +380,9 @@ void setup() {
   cargarConfiguracionParser();
 
   /*Configuracion MQTT*/
-  mqtt.setSocketTimeout(20); // Timeout de socket reducido a 20s para detectar caidas mas rapido
-  mqtt.setKeepAlive(30);     // Ping cada 30 segundos para mantener vivo el NAT celular y detectar desconexiones
-  mqtt.setBufferSize(1024);
+  mqtt.setSocketTimeout(20);
+  mqtt.setKeepAlive(30);
+  mqtt.setBufferSize(2048);
   mqtt.setServer(MQTT_BROKER.c_str(), MQTT_PORT);
   mqtt.setCallback(mqttCallback);
 
@@ -406,10 +400,14 @@ void setup() {
 void loop() {
 
   mqtt.loop();
+  if (mqtt.connected()) {
+    mqttUltimaConexionOK = millis();
+  }
   unsigned long now = millis();
   static unsigned long unahora = 0;
   static int activeMqttClient = 0; // 0=ninguno, 1=WiFi, 2=GPRS
   static unsigned long lastNoDataMessage = 0;
+  static bool firstKeepAliveSent = false;
   static unsigned long last_10ms_event = 0;
   static unsigned long last_100ms_event = 0;
   static unsigned long last_1s_event = 0;
@@ -420,6 +418,15 @@ void loop() {
   }
 
   if (now - last_100ms_event >= 100) {
+    static float vPrinActual = 0.0f;
+    static float vBackActual = 0.0f;
+    static unsigned long lastTensionRead = 0;
+    if (now - lastTensionRead >= 500 || lastTensionRead == 0) {
+      lastTensionRead = now;
+      vPrinActual = leer_tension_principal();
+      vBackActual = leer_tension_backup();
+    }
+    procesarMotorEventos(vPrinActual, vBackActual, ADCValue[0], ADCValue[1]);
     last_100ms_event = now;
     if (++cADC >= tADC) {
       procesarADC(ADCValue);
@@ -446,6 +453,8 @@ void loop() {
         DVL_PRINTLN("[GPS] Entrando a fase GPS bloqueante...");
         enableGPS();
         float lat, lon;
+        int gpsYear = 0, gpsMonth = 0, gpsDay = 0;
+        int gpsHour = 0, gpsMinute = 0, gpsSecond = 0;
         unsigned long tiempoInicioBloqueo = millis();
         bool fix_conseguido = false;
 
@@ -453,8 +462,12 @@ void loop() {
                millis() - tiempoInicioBloqueo < tiempoLimiteGPS) {
 
           esp_task_wdt_reset();
-          if (modem.getGPS(&lat, &lon)) {
+          if (modem.getGPS(&lat, &lon, nullptr, nullptr, nullptr, nullptr,
+                           nullptr, &gpsYear, &gpsMonth, &gpsDay,
+                           &gpsHour, &gpsMinute, &gpsSecond)) {
             fix_conseguido = true;
+            setClockFromGpsUtc(gpsYear, gpsMonth, gpsDay,
+                               gpsHour, gpsMinute, gpsSecond);
             String nuevaLat = String(lat, 6);
             String nuevaLon = String(lon, 6);
             setLocationValid(true);
@@ -484,9 +497,9 @@ void loop() {
           delay(10); // pequeño delay para no saturar CPU
         }
 
-        // Apagamos GPS y reiniciamos modem antes de pasar a fase de datos
+        // Apagamos GPS antes de pasar a fase de datos (sin reiniciar hardware del modem)
         disableGPS();
-        modemRestart();
+        delay(500);
       } else {
         DVL_PRINTLN("[GPS] Omitido (EN_GPS=0). Iniciando modem directamente para conexion celular...");
       }
@@ -607,27 +620,12 @@ void loop() {
           }
         }
       }
-
-      if (isModemConnected && isGprsActive) {
-
-        if (!relojActualizado) {
-          if (millis() - lastNtpSyncAttempt >= ntpSyncInterval) {
-            lastNtpSyncAttempt = millis();
-            if (updateClockFromNTP(modem)) {
-
-              relojActualizado = true;
-              ultimaActualizacionNTP = millis();
-            } else {
-              DVL_PRINTLN("Fallo la actualizacion de NTP");
-            }
-          }
-        } else if (millis() - ultimaActualizacionNTP >= intervaloNTP) {
-          if (updateClockFromNTP(modem)) {
-            ultimaActualizacionNTP = millis();
-          }
-        }
-      }
     }
+  }
+
+  // Atiende avisos de hora aun cuando NTP falla o no hay sesion de datos.
+  if (en_modem && TINY_GSM_USE_GPRS) {
+    serviceClockFromModem(modem, isModemConnected && isGprsActive);
   }
 
   bool hasNetwork = (TINY_GSM_USE_WIFI && WiFi.status() == WL_CONNECTED) ||
@@ -647,23 +645,62 @@ void loop() {
     }
   }
 
-  if (en_ble) {
-    bleScanner.loop();
-
-    if (bleScanner.hasNewData()) {
-      DVL_PRINTLN("Detectados nuevos datos BLE, preparando envio MQTT...");
-      std::vector<MokoSensorData> bleDataList = bleScanner.getLatestData();
-
-      for (const auto &bleData : bleDataList) {
-        // Topic for BLE: DVL/LILY-GO/<ident>/BLE/<MAC>
+  bleScanner.loop(); // Tambien atiende EN_BLE=0 para detener y limpiar.
+  {
+    static std::vector<MokoSensorData> blePeriodData;
+    static unsigned long lastBlePublish = 0;
+    static unsigned long lastBleDebugLog = 0;
+    static bool firstBlePending = true;
+    if (!en_ble) {
+      blePeriodData.clear();
+      lastBlePublish = lastBleDebugLog = 0;
+      firstBlePending = true;
+    } else {
+      const unsigned long bleNow = millis();
+      if (lastBlePublish == 0) lastBlePublish = bleNow;
+      auto storePeriodReading = [&](const MokoSensorData &data) {
+        for (auto &existing : blePeriodData) {
+          if (existing.mac == data.mac && existing.frameType == data.frameType &&
+              existing.uuid == data.uuid) {
+            // Una transicion mas nueva puede llegar antes que el cierre del scan.
+            if ((int32_t)((uint32_t)data.lastUpdate - (uint32_t)existing.lastUpdate) >= 0)
+              existing = data;
+            return;
+          }
+        }
+        blePeriodData.push_back(data);
+      };
+      auto feedEventEngine = [&](const MokoSensorData &bleData) {
+        float bTemp = (bleData.temperature != 0.0f) ? bleData.temperature : 0.0f;
+        float bHum  = (bleData.humidity != 0.0f) ? bleData.humidity : 0.0f;
+        bool hasDoor = bleData.hasDoorOpen || bleData.hasDoorStatus;
+        bool hasMov  = bleData.hasMotionStatus || bleData.hasPirRaw;
+        float bDoor = bleData.hasDoorOpen ? (bleData.doorOpen ? 1.0f : 0.0f) : (float)bleData.door;
+        float bMov  = bleData.hasMotionStatus ? (float)bleData.motion : (bleData.hasPirRaw ? (float)bleData.pirRaw : 0.0f);
+        float bBatMv = (bleData.batteryMv > 0 && bleData.batteryMv != UINT16_MAX)
+                           ? (float)bleData.batteryMv
+                           : 0.0f;
+        actualizarDatosBLE(bleData.mac, bTemp, bHum, bDoor, bMov, bBatMv, hasDoor, hasMov);
+      };
+      auto publishBleData = [&](const MokoSensorData &bleData, const String &date) {
+        // Topic for BLE: DVL/LILY-GO/<ident>/BLE/<MAC>[/<SUBTOPICO>]
         String topicBLE = "DVL/LILY-GO/" + ident + "/BLE/" + bleData.mac;
-  topicBLE.toUpperCase();
+        String subtopicoBLE = resolverSubtopicoBLE(bleData);
+        if (subtopicoBLE.length() > 0) {
+          topicBLE += "/" + subtopicoBLE;
+        }
+        topicBLE.toUpperCase();
 
         unsigned long numPkt = obtener_y_avanzar_numero_paquete();
 
         String jsonBLE = create_mqtt_json_ble(
-            topicBLE, ident, printCurrentTime(), bleData, ultimaLat, ultimaLon,
+            topicBLE, ident, date, bleData, ultimaLat, ultimaLon,
             leer_tension_backup(), leer_tension_principal(), numPkt);
+
+        if (jsonBLE.length() == 0) {
+          DVL_PRINTLN("Se omite envio BLE: JSON sin memoria.");
+          return;
+        }
 
         if (mqtt.connected()) {
           if (publish_mqtt_json(topicBLE, jsonBLE)) {
@@ -675,6 +712,74 @@ void loop() {
           flash_save_packet(jsonBLE.c_str());
           DVL_PRINTLN("MQTT desconectado. Datos BLE guardados en flash.");
         }
+      };
+
+      if (bleScanner.hasNewData()) {
+        std::vector<MokoSensorData> bleDataList = bleScanner.getLatestData();
+        for (const auto &bleData : bleDataList) {
+          feedEventEngine(bleData);
+          storePeriodReading(bleData);
+        }
+
+        // Diagnostico BLE: una linea por MAC de esta ventana cada 15 s.
+        uint8_t dbgLvl = bleDebugLevel.load();
+        if (dbgLvl == 0) lastBleDebugLog = 0;
+        if (dbgLvl >= 1 && (lastBleDebugLog == 0 ||
+                            bleNow - lastBleDebugLog >= 15000UL)) {
+          for (size_t i = 0; i < bleDataList.size(); ++i) {
+            bool first = true;
+            for (size_t j = 0; j < i; ++j)
+              if (bleDataList[j].mac == bleDataList[i].mac) { first = false; break; }
+            if (!first) continue;
+
+            // Priorizar la trama de esta MAC que traiga batteryMv valido (ej. 0x70/0x40 sobre 0x50).
+            const MokoSensorData *best = &bleDataList[i];
+            if (best->batteryMv == 0 || best->batteryMv == UINT16_MAX) {
+              for (size_t k = i + 1; k < bleDataList.size(); ++k) {
+                if (bleDataList[k].mac == best->mac &&
+                    bleDataList[k].batteryMv > 0 &&
+                    bleDataList[k].batteryMv != UINT16_MAX) {
+                  best = &bleDataList[k];
+                  break;
+                }
+              }
+            }
+
+            const char *protocol = best->uuid == "EA01" ? "EA01" :
+                                   best->uuid == "620A" ? "620A" :
+                                   (best->frameType >= 0x40 && best->frameType <= 0x70)
+                                       ? "FEAB/H4" : "NO_IDENTIFICADO";
+            const char *name = best->name.length() ? best->name.c_str() : "(sin nombre)";
+            if (best->batteryMv > 0 && best->batteryMv != UINT16_MAX) {
+              DVL_PRINTF("[BLE OK] name=%s MAC=%s servicio=%s RSSI=%d battery_mv=%u\n",
+                         name, best->mac.c_str(), protocol, best->rssi, (unsigned)best->batteryMv);
+            } else {
+              DVL_PRINTF("[BLE OK] name=%s MAC=%s servicio=%s RSSI=%d battery_mv=n/d\n",
+                         name, best->mac.c_str(), protocol, best->rssi);
+            }
+          }
+          if (!bleDataList.empty()) lastBleDebugLog = bleNow;
+        }
+      }
+
+      const bool stimeDue = (firstBlePending && !blePeriodData.empty()) ||
+                            (publishInterval > 0 && bleNow - lastBlePublish >= publishInterval * 1000UL);
+
+      // Publicaciones inmediatas por transicion de puerta (alimentan MotorEventos al instante).
+      const auto doorChanges = bleScanner.getDoorChanges();
+      for (const auto &data : doorChanges) {
+        feedEventEngine(data);
+        publishBleData(data, printCurrentTime());
+        if (!stimeDue) {
+          storePeriodReading(data);
+        }
+      }
+
+      if (stimeDue) {
+        for (const auto &data : blePeriodData) publishBleData(data, printCurrentTime());
+        blePeriodData.clear();
+        firstBlePending = false;
+        lastBlePublish = bleNow;
       }
     }
   }
@@ -693,41 +798,46 @@ void loop() {
     sensor->loop();
   }
 
-  // ---- LECTURA DE FLASH ----
+  // ---- LECTURA DE FLASH (vaciado por lotes para no bloquear loop/WDT) ----
   if (now - last_flash_read > Packets_read_Interval) {
+    last_flash_read = now;
+    const int MAX_FLASH_BATCH = 5;
+    int sentInBatch = 0;
+    int attempts = 0;
+    bool networkReady = mqtt.connected() &&
+                        ((WiFi.status() == WL_CONNECTED) ||
+                         (en_modem && isGprsActive && isModemConnected));
 
-    while (!flash_buffer_empty()) {
+    while (networkReady && !flash_buffer_empty() &&
+           sentInBatch < MAX_FLASH_BATCH && attempts < (MAX_FLASH_BATCH * 2)) {
+      attempts++;
       const char *packetStr = flash_get_next_packet();
       esp_task_wdt_reset();
 
-      if (packetStr == nullptr)
-        break;
-      
-      last_flash_read = now;
+      if (packetStr == nullptr) {
+        if (flash_buffer_empty()) break;
+        continue; // Saltar entrada faltante/corrupta ya avanzada
+      }
+
       String sendTopic = topic1;
-      StaticJsonDocument<2048> doc;
+      DynamicJsonDocument doc(2048);
       if (!deserializeJson(doc, packetStr) && doc.containsKey("topic")) {
         sendTopic = doc["topic"].as<String>();
       }
 
-      if (WiFi.status() == WL_CONNECTED && mqtt.connected()) {
-        if (publish_mqtt_json(sendTopic, String(packetStr))) {
-          flash_mark_packet_sent();
-          mqttUltimaConexionOK = millis(); //  Reset tambien con datos del buffer
-        } else {
-          break;
-        }
-      } else if (en_modem && isGprsActive && isModemConnected &&
-                 mqtt.connected()) {
-        if (publish_mqtt_json(sendTopic, String(packetStr))) {
-          flash_mark_packet_sent();
-          mqttUltimaConexionOK = millis(); //  Reset tambien con datos del buffer
-        } else {
-          break;
-        }
+      if (publish_mqtt_json(sendTopic, String(packetStr))) {
+        flash_mark_packet_sent();
+        mqttUltimaConexionOK = millis();
+        sentInBatch++;
+        mqtt.loop();
+        vTaskDelay(1);
       } else {
         break;
       }
+
+      networkReady = mqtt.connected() &&
+                     ((WiFi.status() == WL_CONNECTED) ||
+                      (en_modem && isGprsActive && isModemConnected));
     }
   }
 
@@ -743,19 +853,17 @@ void loop() {
     DVL_PRINT("Dato sensor: ");
     DVL_PRINTLN(valorStr);
 
-    unsigned long numPkt = obtener_y_avanzar_numero_paquete();
-
     if (en_sensor == 1) {
       float valSensor = valorStr.toFloat();
       if (valSensor >= -20.0 && valSensor <= 50.0) {
         DVL_PRINT("Sensor habilitado. Enviando dato por MQTT...");
 
         String topicSensor = topic1 + "/DS18B20";
-  topicSensor.toUpperCase();
+        topicSensor.toUpperCase();
 
+        unsigned long numPkt = obtener_y_avanzar_numero_paquete();
         String jsonsensor = create_mqtt_json_sensor(
-            topicSensor, ident, valorStr, printCurrentTime(),
-            leer_tension_backup(), leer_tension_principal(), numPkt);
+            topicSensor, ident, valorStr, printCurrentTime(), numPkt);
 
         if (mqtt.connected()) {
 
@@ -785,15 +893,16 @@ void loop() {
       DVL_PRINT("Serial habilitado. Enviando dato por MQTT...");
 
       String topicSerial = topic1 + "/SERIAL";
-  topicSerial.toUpperCase();
+      topicSerial.toUpperCase();
 
+      unsigned long numPkt = obtener_y_avanzar_numero_paquete();
       String jsonserial = create_mqtt_json_serial(
-          topic1, ident, sensorValues[0], sensorValues[1], sensorValues[2],
+          topicSerial, ident, sensorValues[0], sensorValues[1], sensorValues[2],
           sensorValues[3], sensorValues[4], sensorValues[5], sensorValues[6],
           sensorValues[7], sensorValues[8], sensorValues[9], sensorValues[10],
           sensorValues[11], sensorValues[12], sensorValues[13],
           sensorValues[14], sensorValues[15], printCurrentTime(), ultimaLat,
-          ultimaLon, leer_tension_backup(), leer_tension_principal(), numPkt);
+          ultimaLon, numPkt);
 
       if (mqtt.connected()) {
 
@@ -817,23 +926,33 @@ void loop() {
 
       DVL_PRINT("Modbus habilitado. Enviando dato por MQTT...");
 
-      unsigned long numPkt = obtener_y_avanzar_numero_paquete();
-      String topicModbus = topic1 + "/MODBUS";
-  topicModbus.toUpperCase();
-      String jsonmodbus = create_mqtt_json_modbus(
-          topicModbus, ident, printCurrentTime(), ultimaLat, ultimaLon,
-          leer_tension_backup(), leer_tension_principal(), numPkt);
-
-      if (mqtt.connected()) {
-        if (topicModbus.length() == 0 || jsonmodbus.length() == 0) {
-          DVL_PRINTLN(" ERROR: Topico o mensaje MQTT vacio. No se publica.");
-        } else {
-          if (publish_mqtt_json(topicModbus, jsonmodbus)) {
-            mqttUltimaConexionOK = millis();
-          }
+      for (int frameIdx = 1; frameIdx <= MODBUS_MAX_FRAMES; frameIdx++) {
+        ModbusFrameCfg frame;
+        if (!modbus_get_frame(frameIdx, frame) || !frame.used) {
+          continue;
         }
-      } else {
-        flash_save_packet(jsonmodbus.c_str());
+
+        // Un topic por consulta configurada (idx), incluso para el mismo esclavo.
+        String topicModbus = topic1 + "/MODBUS/" + String(frameIdx);
+        topicModbus.toUpperCase();
+
+        unsigned long numPkt = obtener_y_avanzar_numero_paquete();
+        String jsonmodbus = create_mqtt_json_modbus(
+            topicModbus, ident, printCurrentTime(), ultimaLat, ultimaLon,
+            numPkt, frameIdx);
+
+        if (mqtt.connected()) {
+          if (topicModbus.length() == 0 || jsonmodbus.length() == 0) {
+            DVL_PRINTLN(" ERROR: Topico o mensaje MQTT vacio. No se publica.");
+          } else if (publish_mqtt_json(topicModbus, jsonmodbus)) {
+            mqttUltimaConexionOK = millis();
+          } else {
+            DVL_PRINTLN("Fallo al publicar sensor Modbus online");
+          }
+        } else {
+          flash_save_packet(jsonmodbus.c_str());
+          DVL_PRINTLN("MQTT desconectado. Datos Modbus guardados en flash.");
+        }
       }
     }
 
@@ -856,8 +975,10 @@ void loop() {
     esp_task_wdt_reset();
   }
 
-  // Keep Alive si no hay datos para transmitir
-  if (now - lastNoDataMessage > 5000) {
+  // Keep Alive: envio inmediato al conectar por primera vez a MQTT y luego cada keepAliveInterval segundos
+  bool dueInitialKA = (!firstKeepAliveSent && mqtt.connected());
+  bool duePeriodicKA = (now - lastNoDataMessage >= keepAliveInterval * 1000UL);
+  if (dueInitialKA || duePeriodicKA) {
     String cType = "NO_CONECTADO";
     String cDetail = "N/A";
     String rsrq = "N/A";
@@ -893,7 +1014,9 @@ void loop() {
           topic1, ident, printCurrentTime(), ultimaLat, ultimaLon, versionado,
           rebootCount, cType, cDetail, modemIMEI, modemIMSI, modemICCID, rsrq,
           rsrp, rssi, leer_tension_backup(), leer_tension_principal());
-      publish_mqtt_json(topic1, jsonKeepAlive);
+      if (publish_mqtt_json(topic1, jsonKeepAlive)) {
+        firstKeepAliveSent = true;
+      }
     } else if (modemDebugLevel >= 1) {
       DVL_PRINTLN("[MQTT-DBG] Keep-Alive omitido: esperando conexion activa al broker MQTT...");
     }
@@ -926,7 +1049,8 @@ void loop() {
     mantenerBridgeAP();
   }
   actualizarLED();
-  esp_task_wdt_reset(); // Alimenta el WDT
+  esp_task_wdt_reset(); // Alimenta el WDT de loopTask
+  vTaskDelay(1);        // Cede CPU 1 a IDLE1 para alimentar su WDT y evitar busy-wait al 100%
 }
 
 void actualizarLED() {
@@ -992,6 +1116,44 @@ unsigned long obtener_y_avanzar_numero_paquete() {
   return actual;
 }
 
+void imprimirDiagnosticoWiFi() {
+  const char *hostname = WiFi.getHostname();
+
+  DVL_PRINTLN("");
+  DVL_PRINTLN("========== DIAGNOSTICO WIFI ==========");
+  DVL_PRINT("ID LILY: ");
+  DVL_PRINTLN(ident);
+  DVL_PRINT("Hostname: ");
+  DVL_PRINTLN(hostname ? hostname : "N/A");
+  DVL_PRINT("SSID: ");
+  DVL_PRINTLN(WiFi.SSID());
+  DVL_PRINT("BSSID/AP MAC: ");
+  DVL_PRINTLN(WiFi.BSSIDstr());
+  DVL_PRINT("MAC LILY (STA): ");
+  DVL_PRINTLN(WiFi.macAddress());
+  DVL_PRINT("IP asignada: ");
+  DVL_PRINTLN(WiFi.localIP());
+  DVL_PRINT("Mascara de red: ");
+  DVL_PRINTLN(WiFi.subnetMask());
+  DVL_PRINT("Gateway: ");
+  DVL_PRINTLN(WiFi.gatewayIP());
+  DVL_PRINT("DNS primario: ");
+  DVL_PRINTLN(WiFi.dnsIP(0));
+  DVL_PRINT("DNS secundario: ");
+  DVL_PRINTLN(WiFi.dnsIP(1));
+  DVL_PRINT("Canal WiFi: ");
+  DVL_PRINTLN(WiFi.channel());
+  DVL_PRINT("RSSI: ");
+  DVL_PRINT(WiFi.RSSI());
+  DVL_PRINTLN(" dBm");
+  DVL_PRINTLN("Asignacion IP: DHCP");
+  DVL_PRINT("Broker MQTT: ");
+  DVL_PRINT(MQTT_BROKER);
+  DVL_PRINT(":");
+  DVL_PRINTLN(MQTT_PORT);
+  DVL_PRINTLN("======================================");
+}
+
 void conectar_WiFi() {
   if (en_wifi != 1) {
     DVL_PRINTLN("WiFi no habilitado en modo Cliente (EN_WIFI != 1).");
@@ -1017,6 +1179,7 @@ void conectar_WiFi() {
     wifiConfigurado = true;
     TINY_GSM_USE_WIFI = true;
     TINY_GSM_USE_GPRS = false;
+    imprimirDiagnosticoWiFi();
   } else {
     DVL_PRINTLN("No se pudo conectar a WiFi. Esperando boton...");
     wifiConfigurado = false;

@@ -22,6 +22,9 @@ El firmware está orientado a la monitorización remota de activos, permitiendo:
 #### Conectividad y Protocolos
 - **MQTT:** Protocolo principal para envío de datos y recepción de comandos.
 - **Modo Híbrido:** Prioriza la conexión WiFi cuando está disponible; cambia automáticamente a GPRS en caso contrario.
+- **Sincronización Horaria UTC (`ClockSync`):** Sincronización no bloqueante en GSM mediante `+CNTP` modo 1 (UTC puro vía URC), respaldo de red `*PSUTTZ` y fix GPS, además de NTP estándar cuando opera por WiFi.
+- **Keep Alive Configurable:** Trama de diagnóstico con intervalo persistente en Flash configurable mediante `DVL+SKA=<seg>` y `DVL+QKA` (`900 s` por defecto).
+- **Diagnóstico WiFi por Serial:** Al conectarse o reconectarse, informa ID LILY, SSID/BSSID, MAC, hostname, IP, máscara, gateway, DNS, canal, RSSI y destino MQTT sin exponer la contraseña.
 - **Buffering (Flash):** Almacenamiento temporal de paquetes en memoria SPIFFS/LittleFS ante cortes de conexión para evitar pérdida de datos.
 
 #### Sensores e Interfaces
@@ -30,19 +33,30 @@ El firmware está orientado a la monitorización remota de activos, permitiendo:
   - Configuración de filtros (umbral mínimo), factores de calibración (pendiente/offset) y alisado (promedio móvil).
 - **Modbus RTU (RS485):**
   - Maestro Modbus para interrogar dispositivos esclavos industriales.
-  - Configuración dinámica de tramas de consulta (ID, Función, Dirección, Cantidad).
+  - Hasta 25 consultas configurables por idx (ID del dispositivo, Función, Dirección y Cantidad), ejecutadas de una en una cada 2 segundos como mínimo, con 200 ms de espera por respuesta.
+  - Cada consulta conserva su última respuesta válida en RAM. Al cumplirse `DVL+STIME` se publica un JSON por idx con el último dato disponible; los cambios intermedios no generan envíos adicionales. Con MQTT conectado se publica directamente y sin conexión se guarda en flash. El keep-alive usa el intervalo independiente de `DVL+SKA`.
+  - Publicación MQTT independiente por idx de consulta, incluso si varias consultan al mismo dispositivo o son idénticas.
+  - Campos `consulta`, `respuesta`, `datos_hexa` y `date_respuesta`: TX completa, última RX válida, datos compactos sin cabecera ni CRC y fecha UTC de recepción. `date` indica cuándo se armó el mensaje. La conversión de los bytes corresponde a la plataforma.
+  - Ante una consulta fallida conserva la última lectura válida. Lecturas y fechas están en RAM; se limpian al reiniciar, reconfigurar o borrar la consulta y al cambiar baud/paridad, sin borrar los mensajes históricos en flash.
+  - Paridad persistente NONE/EVEN/ODD mediante `DVL+SPARITY_MODBUS` y `DVL+QPARITY_MODBUS`; baud compartido mediante `DVL+SBAUD` y `DVL+QBAUD`. Cambiar uno conserva el otro. Serial común usa 8N1; Modbus usa el formato guardado (8N1/8E1/8O1).
 - **Sensores Dedicados:** Soporte nativo para sensor de temperatura DS18B20.
+- **Sensores BLE MOKO (V08.00.00):** Ventanas asíncronas de 5 s con pausa de 300 ms, escucha 40/100 ms (~40% duty cycle) para coexistencia con WiFi, pausa automática durante FOTA WiFi, `setMaxResults(64)` y cierre seguro sin `stop()` concurrente. La primera lectura válida se publica al instante y las posteriores cada `STIME` (sin repetir períodos vacíos). EA01/620A: primera lectura de puerta solo referencia (tabla LRU de 32 MACs); cambios posteriores publican de inmediato, alimentan `MotorEventos` sin demora y evitan duplicar en el mismo tick de `STIME`. `EN_BLE=0` limpia cambios, referencias y pendientes. H4 Pro conserva caché LRU de 32 MACs (`DVL`/`PaPeR`, y `MK` solo si trae trama válida `620A`/`EA01`/`FEAB`) y tramas `0x40`/`0x50`/`0x60`/`0x70` en `INFO`/`IBEACON`/`ACCEL`/`TH`. `DBG_BLE=0/1/2` persistido en NVM; parser tentativo de 7 bytes deshabilitado. La telemetría de alimentación publica `SOLAR_IN` como tensión principal y usa `4.208701 V` simulado para backup cuando la principal supera `4.5 V`.
+
+- **Batería BLE en plataforma (V08.00.00 — cambio MAJOR respecto a V07.xx):** la Lily publica únicamente `battery_mv` con los mV originales del anuncio (en `620A` con rango `1000..15000 mV`), retirando `% bat` y `battery_valid`. `BLE_BAT` en `MotorEventos` pasa a expresarse en **mV** (con bandera `hasBat` para no evaluar `0` antes de recibir tensión válida).
 - **Expansora I/O:** Comunicación con placas expansoras vía puerto serial secundario.
+- **Motor de Eventos Programable (Micro-PLC):** Evaluación periódica cada 100 ms de 4 reglas (`EV0`..`EV3`) con temporizador TON y rearme (`ONESHOT`/`REPEAT`). Monitorea tensiones/ADC (`VPRIN`, `VBACK`, `ADC0`, `ADC1`), entradas digitales/enlace (`DI1`, `DI2`, `COMM`), sensores cableados (`TEMP`, `S0`..`S15`), balizas BLE Moko filtrables por MAC (`BLE_DOOR`, `BLE_MOV`, `BLE_TEMP`, `BLE_HUM`, `BLE_BAT`), salud del ESP32 (`TEMP_MCU`, `HEAP`, `BTN`) y 4 disparadores fecha/hora (`DT0`..`DT3`). Ejecuta acciones locales (`OUT`, `CYCLE_PWR`, `RESTART`) y emite alertas inmediatas por MQTT.
 
 #### Gestión del Dispositivo
 - **Modo AP (Access Point):** Servidor web integrado para configuración inicial (WiFi, parámetros MQTT) activable mediante botón físico.
-- **Comandos Seriales/Remotos:** Interfaz de línea de comandos (CLI) completa para configuración en tiempo real (ver `comandos.MD`).
+- **Comandos Seriales/Remotos:** Interfaz de línea de comandos (CLI) para configuración en tiempo real (ver `main/COMANDOS.md` y `comandos.txt`).
 - **FOTA:** Actualización de firmware vía HTTP.
 - **Watchdog:** Mecanismos de reinicio automático ante fallos de software o módem.
 
 ## 4. Arquitectura de Datos
 El sistema reporta datos en formato JSON a través de tópicos MQTT específicos:
-- `DVL/LILY-GO/<ID>`: Tópico principal de telemetría.
-- `DVL/LILY-GO/<ID>/ADC`: Reportes específicos de entradas analógicas.
+- `DVL/LILY-GO/<ID_LILY>`: Tópico principal de telemetría.
+- `DVL/LILY-GO/<ID_LILY>/ADC`: Reportes específicos de entradas analógicas.
+- `DVL/LILY-GO/<ID_LILY>/MODBUS/<idx>`: Reportes Modbus separados por consulta (idx 1-25), con `baud` y `paridad`. El ID del dispositivo está en el primer byte de la trama `consulta`.
+- `DVL/LILY-GO/<ID_LILY>/EVENTOS`: Alertas inmediatas generadas por el Motor de Eventos (Micro-PLC).
 
 Los paquetes incluyen timestamp, ubicación, e información de sensores según la configuración habilitada (`EN_SENSOR`, `EN_SERIAL`, `EN_MODBUS`).

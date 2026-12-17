@@ -10,7 +10,9 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 2. **Broker MQTT Remoto (Tópico de Comandos):**
     * **Tópico de Suscripción (Entrada):** `DVL/LILY-GO/<ID>/COMANDOS` (ej. `DVL/LILY-GO/60000/COMANDOS`).
     * **Tópico de Publicación (Respuesta):** `DVL/LILY-GO/<ID>/RESPUESTA` (ej. `DVL/LILY-GO/60000/RESPUESTA`).
-3. **Retransmisión a Satélites (Modo Gateway AP Bridge / Serial Bridge):**
+3. **Tópicos de Telemetría y Alertas Inmediatas:**
+    * **Reporte de Eventos (Micro-PLC):** `DVL/LILY-GO/<ID>/EVENTOS` (`status: "event-triggered"`, `event_id`, `src`, `val`, `op`, `threshold`, `ton`, `action`).
+4. **Retransmisión a Satélites (Modo Gateway AP Bridge / Serial Bridge):**
     * Cuando el equipo opera como Hub Central (`DVL+EN_WIFI=2` o `DVL+EN_SERIAL=2`), se suscribe a los tópicos comodín `DVL/+/+/COMANDOS` y `DVL/+/+/FOTA`, encolando y entregando automáticamente los comandos dirigidos a los nodos satélites asociados.
 
 ---
@@ -19,11 +21,13 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
-| `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM, actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
-| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V07.18.00` |
+| `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM (normalizado en mayúsculas y sin espacios), actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
+| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V08.00.00` |
 | `DVL+RESET` | Ejecuta un reinicio inmediato por software del microcontrolador ESP32 (`ESP.restart()`). | `DVL+RESET` | `>> Reiniciando dispositivo...` |
-| `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (en segundos). | `DVL+STIME=60` | `TIEMPO SETEADO OK` |
+| `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (entero `> 0` segundos). | `DVL+STIME=60` | `TIEMPO SETEADO OK` |
 | `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=60` |
+| `DVL+SKA=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de la trama Keep Alive (en segundos, por defecto 900s; al arrancar envía una primera trama inmediata al conectar a MQTT). | `DVL+SKA=900` | `KEEP ALIVE SETEADO OK` |
+| `DVL+QKA` | Consulta el intervalo de publicación de la trama Keep Alive configurado actualmente. | `DVL+QKA` | `KEEP_ALIVE=900` |
 | `DVL+FOTA=<url>` | Inicia una actualización remota de firmware (FOTA) descargando el binario desde la URL indicada (soporta WiFi o GPRS según la interfaz activa). | `DVL+FOTA=http://servidor.com/fw/iot_lite_v071800.bin` | `FOTA_INICIADA` |
 | `DVL+CFG_FOTA=<t>,<sec>` | Configura los parámetros de descarga FOTA en NVM:<br>• `<t>`: Timeout máximo en segundos (`> 0`).<br>• `<sec>`: Protocolo (`0` = HTTP estándar, `1` = HTTPS seguro). | `DVL+CFG_FOTA=600,0` | `>> FOTA CONFIGURADO: TIMEOUT=600s, SEGURIDAD=0` |
 | `DVL+QCFG_FOTA` | Consulta los parámetros actuales de timeout y seguridad configurados para FOTA. | `DVL+QCFG_FOTA` | `TIMEOUT=600 \| SECURE=0` |
@@ -103,12 +107,26 @@ IP Asignada        : 10.124.88.14
 
 ## 6. Sensores, Escáner BLE, Puerto Serial Secundario y Expansora
 
+Desde `V08.00.00`, BLE escanea en ventanas asíncronas de 5 s con pausa de 300 ms entre ventanas, intervalo de radio de 100 ms y escucha de 40 ms (~40% de *duty cycle*) para convivir con WiFi, filtro de duplicados, `setMaxResults(64)` y sincronización `onScanEnd`/mutex (pausando automáticamente durante FOTA por WiFi). Al deshabilitar (`EN_BLE=0`), la ventana en curso cierra de forma segura sin `stop()` concurrente.
+
+La primera lectura válida obtenida tras habilitar BLE se publica inmediatamente al cerrar la primera ventana; las lecturas siguientes se publican por `DVL+STIME` conservando la última disponible por MAC/tipo/UUID del período y limpiando la lista tras el envío (sin repetir períodos sin nuevas lecturas). En H4 Pro se mantienen las cuatro tramas `0x40`/`0x50`/`0x60`/`0x70`, la caché LRU de 32 nombres y los subtópicos `INFO`/`IBEACON`/`ACCEL`/`TH`. El filtro por nombre `MK` solo ingresa en caché si la trama es válida (`620A`, `EA01` o `FEAB`).
+
+EA01 y MOKO Door `620A` conservan `door` y `door_open`. La primera lectura válida por MAC establece referencia; luego publican por cambio de estado (alimentando `MotorEventos` al instante y evitando duplicar el mismo dato si coincide con el tick de `STIME`) y por `STIME`. Se conserva únicamente el último cambio pendiente por MAC/tipo/UUID hasta su procesamiento. Al deshabilitar BLE se limpian pendientes y referencias.
+
+En todos los reportes BLE, `date` es la hora de armado del JSON. Con MQTT desconectado se guarda el JSON en Flash mediante la ruta existente. El motor de eventos recibe `battery_mv` (en **mV**, protegida ante ausencia de dato en tramas como `0x50`) al cerrar el escaneo y en transiciones de puerta.
+
+**Batería BLE (`V08.00.00` — cambio de contrato respecto a `V07.xx`):** la Lily publica únicamente `battery_mv` con los mV originales del anuncio (en `620A` con rango de sanidad `1000..15000 mV`). El cálculo de porcentaje y la selección de química/pilas se realizan en la plataforma. Se retiraron los campos JSON `% bat` y `battery_valid`, omitiéndose `battery_mv` cuando vale `0` o `0xFFFF` (H4 `0x50` no hereda batería).
+
+La fuente `BLE_BAT` en `MotorEventos` evalúa **milivoltios (`mV`)** (ej. `< 2500`). Si un sensor aún no reportó una trama con `battery_mv` válido (`hasBat == false`), la regla no se evalúa para evitar falsas alarmas con `0`. Ver [Batería BLE](../PRD.md#431-batería-ble-tensión-original-para-cálculo-en-plataforma).
+
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+EN_SENSOR=<1\|0>` | Habilita (`1`) o deshabilita (`0`) la lectura periódica del sensor de temperatura OneWire (`DS18B20`), publicado bajo el subtópico `/DS18B20`. | `DVL+EN_SENSOR=1` | `>> HABILITADO LECTURA SENSOR` |
 | `DVL+QEN_SENSOR` | Consulta el estado de habilitación del sensor DS18B20. | `DVL+QEN_SENSOR` | `EN_SENSOR=1` |
-| `DVL+EN_BLE=<1\|0>` | Habilita (`1`) o deshabilita (`0`) el escaneo pasivo BLE para sensores **MOKO** (compatible con filtros de nombre `DVL` y `PaPeR`). Al activarse (`1`), desactiva automáticamente `EN_SENSOR`, `EN_SERIAL` y `EN_MODBUS`. Publica en `/BLE/<MAC>`. | `DVL+EN_BLE=1` | `>> HABILITADO BLE` |
+| `DVL+EN_BLE=<1\|0>` | Habilita (`1`) o deshabilita (`0`) el escaneo BLE asíncrono para sensores **MOKO** (nombre que contiene `DVL`, `PaPeR` o `MK`; caché LRU de 32 MACs). Convive simultáneamente con `EN_SENSOR`, `EN_SERIAL` y `EN_MODBUS`. Publica en `/BLE/<MAC>` (mono-UUID `EA01`/`620A`) y en `/BLE/<MAC>/<INFO\|IBEACON\|ACCEL\|TH>` para sensores multi-UUID H4 Pro (`0x40`/`0x50`/`0x60`/`0x70`). | `DVL+EN_BLE=1` | `>> HABILITADO BLE` |
 | `DVL+QEN_BLE` | Consulta si el escáner BLE se encuentra activo. | `DVL+QEN_BLE` | `EN_BLE=1` |
+| `DVL+DBG_BLE=<0\|1\|2>` | Guarda en NVM el diagnóstico BLE: 0 apagado salvo errores; 1 una línea por MAC aceptada de una ventana cada 15 s (nombre, servicio, RSSI y mV si disponibles); 2 agrega visibles por MAC/ventana de 5 s sin tope de MAC. No altera el filtro ni MQTT. | `DVL+DBG_BLE=1` | `>> DBG_BLE=1` |
+| `DVL+QDBG_BLE` | Consulta el nivel de diagnóstico BLE activo. | `DVL+QDBG_BLE` | `DBG_BLE=1` |
 | `DVL+EN_SERIAL=<modo>` | Configura el modo del puerto serie secundario `UART2` (`RX=GPIO32`, `TX=GPIO33`). Al activarse (`1` o `2`), deshabilita `EN_MODBUS` por exclusión mutua:<br>• `0`: Deshabilitado.<br>• `1`: Lectura de placa expansora (`S0..S15`), publicada en `/SERIAL`.<br>• `2`: **Bridge Serial Bidireccional** (recibe JSONs de un nodo satélite por UART2, los retransmite a MQTT y devuelve hora epoch + comandos pendientes). | `DVL+EN_SERIAL=1` | `>> HABILITADO LECTURA SERIAL (EN_MODBUS=0)` |
 | `DVL+QEN_SERIAL` | Consulta el modo configurado en el puerto serial secundario (`0`, `1` o `2`). | `DVL+QEN_SERIAL` | `EN_SERIAL=1` |
 | `DVL+SBAUD=<baud>` | Configura en tiempo real y persiste en NVM la velocidad de `UART2`. Valores admitidos: `1200`, `2400`, `4800`, `9600`, `19200`, `38400`, `57600`, `115200`. | `DVL+SBAUD=9600` | `>> BAUD RATE SETEADO A 9600` |
@@ -126,21 +144,60 @@ IP Asignada        : 10.124.88.14
 
 ## 7. Maestro Modbus RTU (Sobre UART2)
 
-| Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
+| Comando | Descripción | Ejemplo | Respuesta |
 |:---|:---|:---|:---|
-| `DVL+EN_MODBUS=<1\|0>` | Habilita (`1`) o deshabilita (`0`) el motor de consultas Modbus RTU sobre `UART2`. Al habilitarse, desactiva automáticamente `EN_SERIAL` (`0`). Publica lecturas bajo el subtópico `/MODBUS`. | `DVL+EN_MODBUS=1` | `>> HABILITADO MODBUS (EN_SERIAL=0)` |
-| `DVL+QEN_MODBUS` | Consulta si el módulo Modbus RTU está habilitado. | `DVL+QEN_MODBUS` | `EN_MODBUS=1` |
-| `DVL+MODBUS=<idx>,<id>,<fn>,<addr>,<qty>` | Programa y guarda en NVM una de las 5 ranuras de consulta cíclica Modbus (admite valores decimales o hexadecimales `0xNN`):<br>• `<idx>`: Ranura de consulta (`1` a `5`).<br>• `<id>`: Dirección del esclavo Modbus (`1..247`).<br>• `<fn>`: Código de función (`3` = Holding Registers, `4` = Input Registers).<br>• `<addr>`: Dirección inicial de registro.<br>• `<qty>`: Cantidad de registros de 16 bits a leer. | `DVL+MODBUS=1,10,3,0x00,2` | `[OK] MODBUS#1 ID=0xa FUNC=0x3 ADDR=0x0 QTY=0x2` |
-| `DVL+MODBUSCLR=<idx\|ALL>` | Borra una ranura de consulta Modbus específica (`1..5`) o limpia las 5 ranuras (`ALL`). | `DVL+MODBUSCLR=ALL` | `[OK] Todas las tramas Modbus borradas` |
-| `DVL+QMODBUS` | Imprime por puerto serie la tabla detallada de las 5 configuraciones de tramas Modbus y sus últimos valores leídos. | `DVL+QMODBUS` | `[OK] Ver detalle por Serial` |
+| `DVL+EN_MODBUS=<1\|0>` | Habilita o deshabilita Modbus en UART2. Al habilitarlo, desactiva `EN_SERIAL`. | `DVL+EN_MODBUS=1` | `>> HABILITADO MODBUS (EN_SERIAL=0)` |
+| `DVL+QEN_MODBUS` | Consulta si Modbus está habilitado. | `DVL+QEN_MODBUS` | `EN_MODBUS=1` |
+| `DVL+SPARITY_MODBUS=<NONE\|EVEN\|ODD>` | Configura y guarda la paridad de Modbus. El valor inicial es `NONE`; si Modbus está inactivo se aplica al habilitarlo. | `DVL+SPARITY_MODBUS=EVEN` | `PARITY_MODBUS=EVEN` |
+| `DVL+QPARITY_MODBUS` | Consulta la paridad guardada para Modbus, incluso si está deshabilitado. | `DVL+QPARITY_MODBUS` | `PARITY_MODBUS=EVEN` |
+| `DVL+MODBUS=<idx>,<id>,<func>,<addr>,<qty>` | Guarda una consulta en una de las 25 ranuras (`idx` 1-25). Admite números decimales o `0x` hexadecimales. | `DVL+MODBUS=25,3,3,0,1` | `[OK] MODBUS#25 ID=0x3 FUNC=0x3 ADDR=0x0 QTY=0x1` |
+| `DVL+MODBUSCLR=<idx\|ALL>` | Borra una ranura o todas. | `DVL+MODBUSCLR=ALL` | `[OK] Todas las tramas Modbus borradas` |
+| `DVL+QMODBUS` | Devuelve las consultas configuradas. | `DVL+QMODBUS` | `[OK] MODBUS#1 ID=0x03 FUNC=0x03 ADDR=0x0000 QTY=0x0001` |
+
+`idx` identifica la consulta (1-25 mediante comando) y determina el tópico MQTT: `DVL/LILY-GO/<ID_EQUIPO>/MODBUS/<idx>`. Cada consulta genera un mensaje independiente, aunque varias consulten al mismo dispositivo Modbus. El ID del dispositivo es el primer byte de `consulta`; no determina el sufijo del tópico. Esto cambia el significado del tópico respecto del formato anterior por dispositivo.
+
+Configurar o borrar una ranura requiere un `idx` entero válido entre 1 y `MODBUS_MAX_FRAMES` (25). Valores vacíos, fuera de rango o con texto sobrante se rechazan antes de convertirlos a 8 bits; por ejemplo, 257 no modifica la ranura 1. Para borrar todas las consultas se usa exclusivamente `DVL+MODBUSCLR=ALL`; `0` no equivale a `ALL`. Con 25 consultas activas, cada una se repite aproximadamente cada 50 segundos o más según las demás tareas. Se publican 25 mensajes por intervalo, conservando el límite individual offline existente.
+
+Los campos numéricos usan base automática: escribir los decimales sin ceros iniciales, o usar el prefijo `0x` para hexadecimal. Por ejemplo, ocho se escribe `8` o `0x08`; `08` no es válido porque un cero inicial selecciona base octal.
+
+La velocidad de UART2 se configura con `DVL+SBAUD` y se comparte con serial; cambiarla no modifica la paridad Modbus guardada. Modbus usa 8 bits de datos y 1 bit de parada: `NONE` es 8N1, `EVEN` es 8E1 y `ODD` es 8O1. Al habilitar serial se usa 8N1 y al volver a Modbus se aplica su paridad guardada.
+
+El valor inicial de paridad es `NONE` cuando no existe uno guardado. Se aceptan mayúsculas y minúsculas; la consulta siempre devuelve `NONE`, `EVEN` u `ODD`. Un valor inválido devuelve `ERROR: Paridad invalida (NONE, EVEN, ODD)` sin modificar la configuración. Si serial está activo, el comando guarda la paridad Modbus pero serial continúa en 8N1. Tras reiniciar, se recuperan el baud y la paridad guardados y se aplica el formato del modo habilitado.
+
+Modbus consulta los idx configurados de manera continua y publica únicamente al cumplirse `DVL+STIME`. El reporte de cada idx contiene su última respuesta válida. Si MQTT está conectado se publica directamente; sin conexión se guarda en flash. La descarga del histórico permanece igual y puede pausar temporalmente las consultas Modbus.
+
+Ejemplo para 4800 baud, paridad EVEN, 8 bits de datos y 1 bit de parada:
+
+```text
+DVL+SBAUD=4800
+DVL+SPARITY_MODBUS=EVEN
+DVL+MODBUS=1,1,3,36,2
+DVL+EN_MODBUS=1
+DVL+QBAUD
+DVL+QPARITY_MODBUS
+DVL+QEN_MODBUS
+DVL+QMODBUS
+```
+
+Las consultas de estado deben mostrar `BAUD=4800`, `PARITY_MODBUS=EVEN` y `EN_MODBUS=1`. Para seleccionar las otras paridades se utiliza `DVL+SPARITY_MODBUS=NONE` o `DVL+SPARITY_MODBUS=ODD`. No se configuran bits de datos o parada mediante estos comandos.
+
+Cuando se cambia y guarda un valor diferente de baud o paridad se limpian las últimas respuestas Modbus de la RAM, incluso si Modbus está deshabilitado. Las consultas configuradas y los mensajes guardados en flash se conservan. Hasta la próxima lectura, los campos de respuesta pueden estar vacíos. Una consulta de estado, un valor inválido o volver a configurar el mismo valor no los limpia.
+
+Cada mensaje MQTT Modbus incluye `baud` (número), `paridad` (`NONE`, `EVEN` u `ODD`), `consulta` (trama TX completa con CRC), `respuesta` (última trama RX válida con CRC), `datos_hexa` (bytes de datos sin espacios ni cabecera ni CRC) y `date_respuesta` (UTC del reloj al recibir esa respuesta). `date` conserva el momento de armado del mensaje. Los datos mantienen el orden de bytes recibido; la conversión específica de cada sensor corresponde al receptor. Se retiran las claves dinámicas `addr...`.
+
+Solo se actualizan respuesta, datos y fecha al validar ID, función, longitud y CRC. Para funciones 05/06 también se verifica el eco de dirección y valor. Ante timeout, trama inválida o excepción se conserva la última lectura válida de esa consulta. Antes de la primera lectura válida, `respuesta`, `datos_hexa` y `date_respuesta` están vacíos. Si al recibir un dato válido el reloj no tiene un año admisible (2024-2099), se guarda el dato con fecha vacía y no se le asigna una fecha después. Las lecturas y sus fechas están en RAM: se limpian al reiniciar, al reconfigurar o borrar la consulta y al cambiar baud o paridad; no se borran los paquetes históricos ya guardados.
+
+Una respuesta válida actualiza `respuesta`, `datos_hexa` y `date_respuesta` en RAM, aunque el dato sea igual al anterior. Las respuestas fallidas conservan la última válida. Al cumplirse `DVL+STIME` se publica un JSON por cada idx configurado con el último dato disponible; los cambios entre reportes no se publican individualmente. El keep-alive usa `DVL+SKA` de forma independiente.
+
+El timeout RX sigue en 200 ms (con vaciado previo de bytes residuales antes de transmitir y buffer de 256 bytes, validando `qty` 1..125 para funciones `03`/`04` y 1..2000 para `01`/`02`) y el polling en una consulta cada 2 s como mínimo. El guardado offline en Flash SPIFFS admite hasta **2047 bytes** de contenido por mensaje (`MAX_PACKET_SIZE = 2048`), en paridad con el buffer MQTT, con vaciado por lotes no bloqueante al reconectar. Los mensajes históricos ya encolados conservan su formato y tópico anteriores.
 
 ---
 
 ## 8. Conversor Analógico-Digital (ADC) y Monitoreo de Alimentación
 
 ### Asignación de Pines Analógicos (ESP32 ADC1 — 12 bits, Atenuación 11 dB)
-* **`GPIO36` (`S_VP / SOLAR_IN`) — Alimentación Principal (`Tension_principal`):** Muestreo automático con promedio de 8 lecturas (`analogReadMilliVolts`) y compensación de divisor resistivo (`x2.0`). Se reporta **siempre de forma nativa** en el JSON de `keep-alive` y en las tramas de sensores (`DS18B20`, `SERIAL`, `MODBUS`, `BLE`).
-* **`GPIO35` (`IO35 / VVBAT`) — Alimentación de Backup / Batería (`Tension_backup`):** Muestreo automático con promedio de 8 lecturas (`analogReadMilliVolts`) y compensación de divisor resistivo (`x2.0`). Se reporta **siempre de forma nativa** en el JSON de `keep-alive` y en las tramas de sensores.
+* **`GPIO36` (`S_VP / SOLAR_IN`) — Alimentación Principal (`Tension_principal`):** Muestreo automático con promedio de 8 lecturas (`analogReadMilliVolts`) y compensación de divisor resistivo (`x2.0`). Se publica solo en el JSON de `keep-alive`. Este pin mide `SOLAR_IN`, no `VIN_5V`.
+* **`GPIO35` (`IO35 / VVBAT`) — Alimentación de Backup / Batería (`Tension_backup`):** Muestreo automático con promedio de 8 lecturas (`analogReadMilliVolts`) y compensación de divisor resistivo (`x2.0`). Cuando `Tension_principal > 4.5 V`, `leer_tension_backup()` devuelve `4.208701 V` de forma unificada tanto para el JSON `keep-alive` como para la regla `VBACK` del motor de eventos y `DVL+EVT_STATUS`; en caso contrario utiliza la lectura real de `GPIO35`. Los JSON `DS18B20`, `SERIAL`, `MODBUS`, `BLE` y `/ADC` no incluyen estas tensiones.
 * **`GPIO34` — Entrada Analógica Externa `ADC0` (Índice `<n> = 0`):** Canal analógico configurable con filtro de umbral mínimo, promedio móvil (`cantMed`) y calibración lineal (`factor` / `offset`). Publicado bajo la clave `"adc0"` en el subtópico `/ADC`.
 * **`GPIO39` (`S_VN`) — Entrada Analógica Externa `ADC1` (Índice `<n> = 1`):** Canal analógico configurable con filtro de umbral mínimo, promedio móvil (`cantMed`) y calibración lineal (`factor` / `offset`). Publicado bajo la clave `"adc1"` en el subtópico `/ADC`.
 
@@ -156,3 +213,101 @@ IP Asignada        : 10.124.88.14
 | `DVL+QALI` | Consulta la cantidad de muestras de alisado configurada actualmente. | `DVL+QALI` | `ALISADO=50` |
 | `DVL+STADC=<ciclos>` | Define el período de muestreo de `GPIO34` y `GPIO39` en múltiplos de `100 ms` (rango válido: `1` a `65000`, ej. `10` = `1000 ms`). | `DVL+STADC=10` | `TIME ADC SETEADO OK` |
 | `DVL+QTADC` | Consulta el divisor de tiempo de muestreo ADC configurado. | `DVL+QTADC` | `TIME ADC=10` |
+
+---
+
+## 9. Motor de Eventos Programable (Micro-PLC)
+
+El equipo dispone de un motor interno de **4 reglas determinísticas** (`EV0` a `EV3`), evaluadas cada 100 ms en segundo plano. Cada regla implementa un bloque de control tipo PLC con temporizador de confirmación continua (**TON - Timer On-Delay**), accionamiento de hardware y emisión inmediata de alertas MQTT en el subtópico `DVL/LILY-GO/<id>/EVENTOS`.
+
+### Formato de Configuración (`DVL+SEVT`)
+```text
+DVL+SEVT=<id>,<en>,<fuente>,<operador>,<umbral>,<ton_seg>,<accion>,<modo>
+```
+* **`<id>`:** Identificador de la regla (`0` a `3`).
+* **`<en>`:** Habilitación (`1` = Activa, `0` = Inactiva). Para borrar/apagar una regla basta con `DVL+SEVT=<id>,0`.
+* **`<fuente>`:** Variable monitoreada por la regla:
+  * **Alimentación y Analógicos:**
+    * `VPRIN`: Tensión de alimentación principal (`GPIO36 / SOLAR_IN`, en Voltios).
+    * `VBACK`: Tensión de batería / backup (`GPIO35 / VVBAT`, en Voltios).
+    * `ADC0`: Canal analógico general 0 (`GPIO34`, en Voltios).
+    * `ADC1`: Canal analógico general 1 (`GPIO39`, en Voltios).
+  * **Entradas Digitales y Conectividad:**
+    * `DI1`: Entrada digital 1 (`GPIO13`, `1` = abierto/HIGH por pull-up, `0` = cerrado a masa).
+    * `DI2`: Entrada digital 2 (`GPIO14`, `1` = abierto/HIGH por pull-up, `0` = cerrado a masa).
+    * `COMM`: Estado de conexión al Broker MQTT (`1` = conectado, `0` = desconectado).
+  * **Sensores Físicos e Industriales Cableados:**
+    * `TEMP`: Temperatura del sensor OneWire DS18B20 (en °C).
+    * `S0` a `S15`: Canales de entrada de la placa expansora serial (lecturas de sensores de campo).
+  * **Sensores Inalámbricos BLE (MOKO):**
+    * `BLE_DOOR[:<mac>]`: Sensor magnético de apertura (`1` = abierto, `0` = cerrado).
+    * `BLE_MOV[:<mac>]`: Sensor PIR / Movimiento (`1` = movimiento detectado, `0` = reposo).
+    * `BLE_TEMP[:<mac>]`: Temperatura ambiental transmitida por baliza BLE (en °C).
+    * `BLE_HUM[:<mac>]`: Humedad relativa ambiental BLE (en % HR).
+    * `BLE_BAT[:<mac>]`: Tensión de batería de la baliza BLE en **milivoltios (`mV`)** (desde `V08.00.00`, ej. `< 2500`; no se evalúa hasta recibir una trama con `battery_mv` válido). La plataforma calcula el porcentaje a partir de `battery_mv`.
+    > **Identificación de Sensor BLE (`:<mac>`):** En instalaciones con múltiples balizas BLE recibidas simultáneamente, se puede especificar la dirección MAC del sensor deseado separada por dos puntos (ej. `BLE_TEMP:D47DA699A56B` o usando los últimos 4 caracteres `BLE_TEMP:A56B`). Si se omite la MAC (ej. `BLE_TEMP`), la regla evaluará la última baliza recibida en el sistema (modo genérico).
+  * **Salud y Diagnóstico del Hardware (ESP32):**
+    * `TEMP_MCU`: Temperatura interna del silicio ESP32 (en °C, vía sensor integrado).
+    * `HEAP`: Memoria RAM libre del sistema (en bytes, monitoreo de fuga de memoria).
+    * `BTN`: Pulsador físico local en placa `IO0` (`0` = presionado, `1` = suelto por pull-up).
+  * **Disparadores Programables por Fecha y Hora (4 índices):**
+    * `DT0` a `DT3` (alias aceptados: `TIME0`..`TIME3`, `DATE0`..`DATE3`): Variables horarias configurables mediante el comando `DVL+SDT=<0..3>,<fecha_hora>[,<tz>]`. Valen `1` cuando el reloj interno sincronizado del equipo (UTC, desplazado a la franja `<tz>` configurada) coincide con la programación del índice correspondiente, y `0` fuera de ese horario.
+    > **Formatos admitidos en `DVL+SDT`:**<br>• **Fecha y hora puntual:** `YYYY-MM-DD HH:MM:SS` o `YYYY-MM-DD HH:MM` (ej. `2026-11-20 14:30:00`).<br>• **Horario diario recurrente:** `HH:MM:SS` o `HH:MM` (ej. `08:00:00`, equivale a `*-*-* 08:00:00`).<br>• **Comodines por campo (`*`):** Se admite `*` en cualquier campo `YYYY`, `MM`, `DD`, `HH`, `MM`, `SS` (ej. `*-*-01 12:00:00` para el día 1 de cada mes a las 12:00 hs).<br>• **Franja horaria opcional (`[,<tz>]`):** Offset respecto a UTC al final separado por coma (rango `-12` a `+14`; admite enteros como `-3`, `+2`, `0`, o `HH:MM` como `-3:30`, o prefijo `UTC-3`). Si se omite, evalúa en **UTC (`0`)**. El RTC interno y los reportes MQTT continúan estrictamente en UTC.<br>• **Deshabilitar índice:** `DVL+SDT=<0..3>,0` o `OFF`.
+* **`<operador>`:** Comparación matemática: `>`, `<`, `>=`, `<=`, `==`, `!=`.
+* **`<umbral>`:** Valor numérico de comparación (ej. `11.5`, `2.80`, `1`, `0`).
+* **`<ton_seg>`:** Temporizador TON en segundos (`0` a `86400`). Tiempo continuo que la condición debe cumplirse para validar el disparo (filtra transitorios y ruidos).
+* **`<accion>`:** Comportamiento ante el disparo:
+  * `MQTT`: Publicación exclusiva de alerta JSON en `DVL/LILY-GO/<id>/EVENTOS` (si no hay red, guarda en Flash SPIFFS).
+  * `OUT:<pin>:HIGH`: Activa y enclava en nivel alto el pin GPIO especificado (ej. `OUT:15:HIGH`).
+  * `OUT:<pin>:LOW`: Desactiva el pin GPIO especificado (ej. `OUT:15:LOW`).
+  * `OUT:<pin>:PULSE:<seg>`: Emite un pulso activo temporizado en el pin indicado y lo apaga automáticamente al vencer (ej. `OUT:15:PULSE:30`).
+  * `CYCLE_PWR`: Cicla por 1 segundo la energía de sensores/expansora en `SENSOR_POWER_PIN` (`GPIO23`).
+  * `RESTART`: Publica la alerta y reinicia el microcontrolador.
+* **`<modo>`:** Política de rearme:
+  * `ONESHOT`: Dispara una única vez; no vuelve a alertar hasta que la variable retorne a valores normales.
+  * `REPEAT:<seg>`: Si la condición anormal persiste, retransmite la alerta periódicamente cada `<seg>` segundos (ej. `REPEAT:300`).
+
+| Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
+|:---|:---|:---|:---|
+| `DVL+SEVT=<id>,<en>,<src>,<op>,<th>,<ton>,<act>,<trg>` | Programa y persiste en Flash NVM una de las 4 reglas del motor de eventos (o `DVL+SEVT=<id>,0` para deshabilitar). | `DVL+SEVT=0,1,VPRIN,<,11.5,30,MQTT,ONESHOT` | `>> EVENTO EV0 CONFIGURADO OK` |
+| `DVL+QEVT=<id>` | Consulta la configuración completa de la regla `<id>` (`0` a `3`). | `DVL+QEVT=0` | `EV0=1,VPRIN,<,11.50,30,MQTT,ONESHOT` |
+| `DVL+SDT=<id>,<fecha_hora\|0>[,<tz>]` | Configura y persiste en Flash NVM el disparador de fecha y hora `<id>` (`0` a `3`), aceptando fecha completa (`YYYY-MM-DD HH:MM:SS`), hora diaria (`HH:MM:SS`), comodines (`*`), franja horaria opcional `,<tz>` (`-12`..`+14`, default `0` = UTC) o `0` para desactivar. | `DVL+SDT=0,09:00:00,-3`<br>`DVL+SDT=1,2026-11-20 08:30:00` | `>> DISPARADOR DT0 CONFIGURADO OK (DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0))` |
+| `DVL+QDT=<id>` | Consulta la programación, franja horaria y estado actual (`0` o `1`) del disparador horario `<id>` (`0` a `3`). | `DVL+QDT=0` | `DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0)` |
+| `DVL+QDT` | Lista la hora actual del reloj interno (`RTC` en UTC) y la programación de los 4 índices (`DT0` a `DT3`). | `DVL+QDT` | `RTC=2026-11-18 14:00:00 UTC`<br>`DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0)`... |
+| `DVL+EVT_STATUS` | Imprime por consola serial el estado en tiempo real de las 4 reglas (`EV0`..`EV3`) y de los 4 disparadores de fecha/hora (`DT0`..`DT3`). | `DVL+EVT_STATUS` | *(Ver bloque de ejemplo debajo)* |
+
+### Ejemplos Prácticos de Automatización
+
+1. **Alerta de Intrusión por Sensor Magnético BLE Específico:** Si la puerta monitoreada por el sensor con MAC `F074BFF03C91` permanece abierta (`BLE_DOOR:F074BFF03C91 == 1`) por más de 5 segundos, activar una sirena/relé en `GPIO15` durante 30 segundos y enviar alerta MQTT:
+   ```text
+   DVL+SEVT=0,1,BLE_DOOR:F074BFF03C91,==,1,5,OUT:15:PULSE:30,ONESHOT
+   ```
+2. **Control de Temperatura en Baliza BLE Específica:** Si la temperatura ambiental medida por el sensor BLE `D47DA699A56B` supera los 28 °C continuamente durante 10 segundos, emitir alerta inmediata por MQTT y repetir cada 5 minutos:
+   ```text
+   DVL+SEVT=1,1,BLE_TEMP:D47DA699A56B,>,28.0,10,MQTT,REPEAT:300
+   ```
+3. **Accionamiento Programado por Fecha y Hora (`DT0`) con Franja Horaria:** Programar el índice `DT0` para ejecutarse todos los días a las `09:00:00` hora local de Argentina (`UTC-3`, equivalente a `12:00:00 UTC`) y activar una salida en `GPIO15` durante 20 segundos:
+   ```text
+   DVL+SDT=0,09:00:00,-3
+   DVL+SEVT=2,1,DT0,==,1,0,OUT:15:PULSE:20,ONESHOT
+   ```
+4. **Corte de Energía Principal:** Si la alimentación cae por debajo de 11.5 V durante más de 30 segundos, notificar por MQTT:
+   ```text
+   DVL+SEVT=3,1,VPRIN,<,11.5,30,MQTT,ONESHOT
+   ```
+
+### Ejemplo de salida del comando `DVL+EVT_STATUS`
+```text
+========== ESTADO MOTOR DE EVENTOS (PLC) ==========
+EV0: HABILITADO | VPRIN (act=12.20) < 11.50 -> NO CUMPLE | TON: 0/30s | Disparado: NO
+EV1: HABILITADO | BLE_DOOR:F074BFF03C91 (act=1.00) == 1.00 -> CUMPLE | TON: 5/5s | Disparado: SI | Out GPIO15=1 (PULSO ACTIVO)
+EV2: HABILITADO | DT0 (act=0.00) == 1.00 -> NO CUMPLE | TON: 0/0s | Disparado: NO | Out GPIO15=0
+EV3: DESHABILITADO
+---------- DISPARADORES FECHA/HORA (DT) -----------
+RTC=2026-11-18 14:22:10 UTC
+DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0)
+DT1=2026-11-20 14:30:00 (UTC, ESTADO=0)
+DT2=DESHABILITADO
+DT3=DESHABILITADO
+===================================================
+```
