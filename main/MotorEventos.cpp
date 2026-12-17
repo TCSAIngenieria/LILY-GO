@@ -34,6 +34,7 @@ struct CachedBleDevice {
   float door;
   float mov;
   float bat;
+  bool hasBat;
   unsigned long lastSeen;
 };
 
@@ -85,7 +86,10 @@ void actualizarDatosBLE(const String &mac, float temp, float hum, float door, fl
   if (hum != 0.0f) bleTable[foundIdx].hum = hum;
   if (hasDoor) bleTable[foundIdx].door = door;
   if (hasMov) bleTable[foundIdx].mov = mov;
-  if (bat > 0.0f) bleTable[foundIdx].bat = bat;
+  if (bat > 0.0f) {
+    bleTable[foundIdx].bat = bat;
+    bleTable[foundIdx].hasBat = true;
+  }
   bleTable[foundIdx].lastSeen = millis();
   lastUpdatedBleIndex = foundIdx;
 }
@@ -794,6 +798,16 @@ void procesarMotorEventos(float vPrin, float vBack, float adc0, float adc1) {
 
     if (!r.enabled || r.source == EVT_SRC_NONE || r.op == EVT_OP_NONE) {
       continue;
+    }
+
+    if (r.source == EVT_SRC_BLE_BAT) {
+      int idx = buscarDispositivoBLE(r.bleMac);
+      if (idx == -1 || !bleTable[idx].hasBat) {
+        r.conditionMet = false;
+        r.conditionStartTime = 0;
+        r.eventFired = false;
+        continue;
+      }
     }
 
     float valActual = obtenerValorFuente(r.source, vPrin, vBack, adc0, adc1, r.bleMac);

@@ -39,9 +39,9 @@ Este documento detalla todos los comandos disponibles en el sistema, su sintaxis
 | `DVL+EN_BLE=<1\|0>` | Habilita (`1`) o deshabilita (`0`) el escaneo y publicación BLE (convive con `EN_SENSOR`, `EN_SERIAL` y `EN_MODBUS`). Mono-UUID publica en `/BLE/<MAC>`; H4 Pro multi-UUID en `/BLE/<MAC>/<INFO\|IBEACON\|ACCEL\|TH>`. | `DVL+EN_BLE=1` |
 | `DVL+DBG_BLE=<0\|1\|2>` | Guarda diagnóstico BLE en NVM: 0 apagado salvo errores; 1 detalle por MAC aceptada de una ventana cada 15 s; 2 agrega visibles por MAC en cada ventana de 5 s sin tope de MAC. Detalle: nombre, servicio, RSSI y mV si disponibles. | `DVL+DBG_BLE=1` |
 
-BLE V07.23.00: ventanas consecutivas de 5 s, escucha 99/100 ms; se conserva timeout y espera de 30 s si falla start. Telemetría por STIME: última lectura por MAC/tipo/UUID del período, sin repetir períodos sin nuevas lecturas. Puerta EA01/620A: primera lectura solo referencia; luego publica por cambio y por STIME. Como en el stash, solo se conserva el último cambio pendiente por MAC/tipo/UUID hasta procesarlo; no hay FIFO y podrían reemplazarse transiciones intermedias si el loop se demora. Cambio y STIME pueden generar dos mensajes. `date` es hora de armado del JSON. EN_BLE=0 limpia pendientes y referencias. H4 mantiene sus cuatro subtópicos; parser tentativo de 7 bytes deshabilitado. Motor de eventos sin cambios de lógica; continúa recibiendo lecturas al cierre de escaneo. Sin garantía de capturar anuncios perdidos por radio ni de entrega MQTT ante fallos de transporte.
+BLE V08.00.00: ventanas de 5 s con pausa de 300 ms, escucha 40/100 ms (~40% duty cycle) para coexistencia WiFi, pausa automática durante FOTA WiFi, `setMaxResults(64)` y cierre seguro sin `stop()` concurrente. La primera lectura válida tras habilitar BLE se publica al instante y las siguientes cada `DVL+STIME` (sin repetir períodos vacíos). Puerta EA01/620A: primera lectura solo referencia; cambios posteriores publican de inmediato, alimentan `MotorEventos` sin demora y evitan duplicar en el mismo tick de `STIME`. `EN_BLE=0` limpia pendientes y referencias. Filtro `MK` solo para tramas válidas (`620A`/`EA01`/`FEAB`); H4 mantiene sus 4 subtópicos.
 
-Batería BLE V07.23.00: la Lily publica únicamente `battery_mv` con los mV originales del anuncio. El cálculo de porcentaje y la selección de química/pilas se realizan en la plataforma. Retirados los perfiles, curvas, interpolación, límites por química y los campos JSON `% bat` y `battery_valid`. Se omite `battery_mv` si la trama no informa tensión, vale 0 o `0xFFFF`; H4 0x50 no hereda batería de otras tramas. Los mV del conjunto no se dividen por celda. El motor de eventos conserva su código y unidades; la integración deja de aportar porcentaje a `BLE_BAT`, sin reemplazarlo por mV. BLE_BAT permanece definido por compatibilidad, sin nuevas lecturas de porcentaje; revisar reglas existentes con el autor del motor, porque su valor inicial 0 sigue siendo evaluable.
+Batería BLE V08.00.00 (cambio MAJOR respecto a V07.xx): la Lily publica únicamente `battery_mv` en mV (en `620A` con rango `1000..15000 mV`), retirando `% bat` y `battery_valid`. `BLE_BAT` en `MotorEventos` pasa a expresarse en **mV** (ej. `< 2500`) y no evalúa reglas hasta recibir una trama con tensión válida.
 
 ### Actualización FOTA
 
@@ -163,7 +163,7 @@ Estos comandos devuelven el estado actual de las configuraciones.
 
 | Comando | Retorna (Ejemplo) | Descripción |
 | :--- | :--- | :--- |
-| `DVL+VER` | `VERSION=V07.23.00` | Versión del firmware. |
+| `DVL+VER` | `VERSION=V08.00.00` | Versión del firmware. |
 | `DVL+QTIME` | `TIME=60` | Intervalo de publicación. |
 | `DVL+QKA` | `KEEP_ALIVE=900` | Intervalo de publicación de la trama Keep Alive (segundos). |
 | `DVL+QEVT=<id>` | `EV0=1,VPRIN,<,11.50,30,MQTT,ONESHOT` | Configuración de la regla de evento `<id>` (`0..3`). |
@@ -211,7 +211,7 @@ Permite programar hasta **4 reglas determinísticas** (`EV0`..`EV3`, evaluadas c
     - Alimentación y Analógicos: `VPRIN`, `VBACK`, `ADC0`, `ADC1`.
     - Digitales y Enlace: `DI1` (`GPIO13`), `DI2` (`GPIO14`), `COMM` (estado MQTT).
     - Sensores Cableados: `TEMP` (DS18B20), `S0`..`S15` (canales expansora serial).
-    - Sensores BLE Moko (con filtro opcional por MAC completa o últimos 4 hex `:<mac>`): `BLE_DOOR[:<mac>]`, `BLE_MOV[:<mac>]`, `BLE_TEMP[:<mac>]`, `BLE_HUM[:<mac>]`, `BLE_BAT[:<mac>]` (entrada histórica sin actualización de porcentaje BLE en V07.23.00; revisar reglas existentes).
+    - Sensores BLE Moko (con filtro opcional por MAC completa o últimos 4 hex `:<mac>`): `BLE_DOOR[:<mac>]`, `BLE_MOV[:<mac>]`, `BLE_TEMP[:<mac>]`, `BLE_HUM[:<mac>]`, `BLE_BAT[:<mac>]` (en **mV** desde V08.00.00, ej. `< 2500`).
     - Salud ESP32: `TEMP_MCU`, `HEAP`, `BTN` (`GPIO0`).
     - Disparadores Fecha/Hora: `DT0`..`DT3` (alias `TIME0`..`TIME3`, `DATE0`..`DATE3`).
   - `<op>`: `>`, `<`, `>=`, `<=`, `==`, `!=`.

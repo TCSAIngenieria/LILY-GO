@@ -14,7 +14,10 @@
 #include <vector>
 #include <utility>
 
-extern uint8_t bleDebugLevel; // 0=apagado, 1=sensores aceptados, 2=visibles
+extern std::atomic<uint8_t> bleDebugLevel; // 0=apagado, 1=sensores aceptados, 2=visibles
+
+void setBlePausedForFota(bool paused);
+bool isBlePausedForFota();
 
 struct MokoSensorData {
   bool valid = false;
@@ -75,7 +78,7 @@ private:
   bool newDataAvailable;
   std::atomic<bool> scanEnabled;
   unsigned long lastScanTime;
-  const unsigned long SCAN_INTERVAL = 0; // Escaneos consecutivos de 5 segundos
+  const unsigned long SCAN_INTERVAL = 300; // Pausa de 300 ms entre ventanas para coexistencia WiFi
   const int SCAN_DURATION = 5;
 
   friend class MyAdvertisedDeviceCallbacks;

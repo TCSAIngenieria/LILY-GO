@@ -53,7 +53,7 @@ HardwareSerial SensorSerial(2); // UART2
 #define LED_PIN 2
 #define WDT_TIMEOUT 120 // segundos para que reinicie por watchdog
 
-String versionado = "V07.23.00";
+String versionado = "V08.00.00";
 
 /*VARIABLES MQTT*/
 unsigned long ledTimer = 0;
@@ -197,8 +197,8 @@ void setup() {
 
   preferences.begin("enables", true);
   modemDebugLevel = (uint8_t)preferences.getUInt("modem_dbg", 0);
-  bleDebugLevel = (uint8_t)preferences.getUInt("ble_dbg", 0);
-  if (bleDebugLevel > 2) bleDebugLevel = 0;
+  uint8_t bleDbg = (uint8_t)preferences.getUInt("ble_dbg", 0);
+  bleDebugLevel.store(bleDbg <= 2 ? bleDbg : 0);
   modemTechMode = (uint8_t)preferences.getUInt("modem_tech", 0);
   preferences.end();
   forceModemTechReconfig();
@@ -650,9 +650,11 @@ void loop() {
     static std::vector<MokoSensorData> blePeriodData;
     static unsigned long lastBlePublish = 0;
     static unsigned long lastBleDebugLog = 0;
+    static bool firstBlePending = true;
     if (!en_ble) {
       blePeriodData.clear();
       lastBlePublish = lastBleDebugLog = 0;
+      firstBlePending = true;
     } else {
       const unsigned long bleNow = millis();
       if (lastBlePublish == 0) lastBlePublish = bleNow;
@@ -667,6 +669,18 @@ void loop() {
           }
         }
         blePeriodData.push_back(data);
+      };
+      auto feedEventEngine = [&](const MokoSensorData &bleData) {
+        float bTemp = (bleData.temperature != 0.0f) ? bleData.temperature : 0.0f;
+        float bHum  = (bleData.humidity != 0.0f) ? bleData.humidity : 0.0f;
+        bool hasDoor = bleData.hasDoorOpen || bleData.hasDoorStatus;
+        bool hasMov  = bleData.hasMotionStatus || bleData.hasPirRaw;
+        float bDoor = bleData.hasDoorOpen ? (bleData.doorOpen ? 1.0f : 0.0f) : (float)bleData.door;
+        float bMov  = bleData.hasMotionStatus ? (float)bleData.motion : (bleData.hasPirRaw ? (float)bleData.pirRaw : 0.0f);
+        float bBatMv = (bleData.batteryMv > 0 && bleData.batteryMv != UINT16_MAX)
+                           ? (float)bleData.batteryMv
+                           : 0.0f;
+        actualizarDatosBLE(bleData.mac, bTemp, bHum, bDoor, bMov, bBatMv, hasDoor, hasMov);
       };
       auto publishBleData = [&](const MokoSensorData &bleData, const String &date) {
         // Topic for BLE: DVL/LILY-GO/<ident>/BLE/<MAC>[/<SUBTOPICO>]
@@ -703,56 +717,68 @@ void loop() {
       if (bleScanner.hasNewData()) {
         std::vector<MokoSensorData> bleDataList = bleScanner.getLatestData();
         for (const auto &bleData : bleDataList) {
-        // Alimentar motor de eventos con telemetria BLE indexada por MAC
-        float bTemp = (bleData.temperature != 0.0f) ? bleData.temperature : 0.0f;
-        float bHum  = (bleData.humidity != 0.0f) ? bleData.humidity : 0.0f;
-        bool hasDoor = bleData.hasDoorOpen || bleData.hasDoorStatus;
-        bool hasMov  = bleData.hasMotionStatus || bleData.hasPirRaw;
-        float bDoor = bleData.hasDoorOpen ? (bleData.doorOpen ? 1.0f : 0.0f) : (float)bleData.door;
-        float bMov  = bleData.hasMotionStatus ? (float)bleData.motion : (bleData.hasPirRaw ? (float)bleData.pirRaw : 0.0f);
-        // La API existente ignora bat=0: no hay porcentaje local de bateria BLE.
-        actualizarDatosBLE(bleData.mac, bTemp, bHum, bDoor, bMov, 0.0f, hasDoor, hasMov);
+          feedEventEngine(bleData);
           storePeriodReading(bleData);
         }
 
-        // Diagnostico del stash: una linea por MAC de esta ventana cada 15 s.
-        if (bleDebugLevel == 0) lastBleDebugLog = 0;
-        if (bleDebugLevel >= 1 && (lastBleDebugLog == 0 ||
-                                  bleNow - lastBleDebugLog >= 15000UL)) {
+        // Diagnostico BLE: una linea por MAC de esta ventana cada 15 s.
+        uint8_t dbgLvl = bleDebugLevel.load();
+        if (dbgLvl == 0) lastBleDebugLog = 0;
+        if (dbgLvl >= 1 && (lastBleDebugLog == 0 ||
+                            bleNow - lastBleDebugLog >= 15000UL)) {
           for (size_t i = 0; i < bleDataList.size(); ++i) {
-            const auto &data = bleDataList[i];
             bool first = true;
             for (size_t j = 0; j < i; ++j)
-              if (bleDataList[j].mac == data.mac) { first = false; break; }
+              if (bleDataList[j].mac == bleDataList[i].mac) { first = false; break; }
             if (!first) continue;
-            const char *protocol = data.uuid == "EA01" ? "EA01" :
-                                   data.uuid == "620A" ? "620A" :
-                                   (data.frameType >= 0x40 && data.frameType <= 0x70)
+
+            // Priorizar la trama de esta MAC que traiga batteryMv valido (ej. 0x70/0x40 sobre 0x50).
+            const MokoSensorData *best = &bleDataList[i];
+            if (best->batteryMv == 0 || best->batteryMv == UINT16_MAX) {
+              for (size_t k = i + 1; k < bleDataList.size(); ++k) {
+                if (bleDataList[k].mac == best->mac &&
+                    bleDataList[k].batteryMv > 0 &&
+                    bleDataList[k].batteryMv != UINT16_MAX) {
+                  best = &bleDataList[k];
+                  break;
+                }
+              }
+            }
+
+            const char *protocol = best->uuid == "EA01" ? "EA01" :
+                                   best->uuid == "620A" ? "620A" :
+                                   (best->frameType >= 0x40 && best->frameType <= 0x70)
                                        ? "FEAB/H4" : "NO_IDENTIFICADO";
-            const char *name = data.name.length() ? data.name.c_str() : "(sin nombre)";
-            if (data.batteryMv > 0 && data.batteryMv != UINT16_MAX) {
+            const char *name = best->name.length() ? best->name.c_str() : "(sin nombre)";
+            if (best->batteryMv > 0 && best->batteryMv != UINT16_MAX) {
               DVL_PRINTF("[BLE OK] name=%s MAC=%s servicio=%s RSSI=%d battery_mv=%u\n",
-                         name, data.mac.c_str(), protocol, data.rssi, (unsigned)data.batteryMv);
+                         name, best->mac.c_str(), protocol, best->rssi, (unsigned)best->batteryMv);
             } else {
               DVL_PRINTF("[BLE OK] name=%s MAC=%s servicio=%s RSSI=%d battery_mv=n/d\n",
-                         name, data.mac.c_str(), protocol, data.rssi);
+                         name, best->mac.c_str(), protocol, best->rssi);
             }
           }
           if (!bleDataList.empty()) lastBleDebugLog = bleNow;
         }
       }
 
-      // Publicaciones de puerta independientes del motor de eventos.
-      // Como en el stash: conservar solo el ultimo cambio pendiente por sensor/tipo.
+      const bool stimeDue = (firstBlePending && !blePeriodData.empty()) ||
+                            (publishInterval > 0 && bleNow - lastBlePublish >= publishInterval * 1000UL);
+
+      // Publicaciones inmediatas por transicion de puerta (alimentan MotorEventos al instante).
       const auto doorChanges = bleScanner.getDoorChanges();
       for (const auto &data : doorChanges) {
+        feedEventEngine(data);
         publishBleData(data, printCurrentTime());
-        storePeriodReading(data);
+        if (!stimeDue) {
+          storePeriodReading(data);
+        }
       }
 
-      if (publishInterval > 0 && bleNow - lastBlePublish >= publishInterval * 1000UL) {
+      if (stimeDue) {
         for (const auto &data : blePeriodData) publishBleData(data, printCurrentTime());
         blePeriodData.clear();
+        firstBlePending = false;
         lastBlePublish = bleNow;
       }
     }

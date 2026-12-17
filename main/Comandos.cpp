@@ -15,13 +15,14 @@ extern TinyGsm modem;
 #include <errno.h>
 #include "MotorEventos.h"
 #include "TensionAlimentacion.h"
+#include <atomic>
 
 extern Preferences preferences;
 
 String startMarker = "DATA,";
 String endMarker = "\r";
 extern String versionado;
-extern uint8_t bleDebugLevel;
+extern std::atomic<uint8_t> bleDebugLevel;
 extern String ident;
 extern String topic1;
 char separator = ',';
@@ -521,11 +522,12 @@ String procesarComando(String comando) {
     String v = comando.substring(String("DVL+DBG_BLE=").length());
     v.trim();
     if (v == "0" || v == "1" || v == "2") {
-      bleDebugLevel = (uint8_t)v.toInt();
+      uint8_t lvl = (uint8_t)v.toInt();
+      bleDebugLevel.store(lvl);
       preferences.begin("enables", false);
-      preferences.putUInt("ble_dbg", bleDebugLevel);
+      preferences.putUInt("ble_dbg", lvl);
       preferences.end();
-      respuesta = ">> DBG_BLE=" + String(bleDebugLevel);
+      respuesta = ">> DBG_BLE=" + String(lvl);
     } else {
       respuesta = "[ERR] Valor invalido. Use DVL+DBG_BLE=0, 1 o 2";
     }
@@ -855,7 +857,7 @@ String procesarComando(String comando) {
     respuesta = "DBG_MODEM=" + String(modemDebugLevel);
 
   } else if (comando == "DVL+QDBG_BLE") {
-    respuesta = "DBG_BLE=" + String(bleDebugLevel);
+    respuesta = "DBG_BLE=" + String(bleDebugLevel.load());
 
   } else if (comando == "DVL+QMODEM_TECH") {
     preferences.begin("enables", true);

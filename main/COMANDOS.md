@@ -22,7 +22,7 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM (normalizado en mayúsculas y sin espacios), actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
-| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V07.23.00` |
+| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V08.00.00` |
 | `DVL+RESET` | Ejecuta un reinicio inmediato por software del microcontrolador ESP32 (`ESP.restart()`). | `DVL+RESET` | `>> Reiniciando dispositivo...` |
 | `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (entero `> 0` segundos). | `DVL+STIME=60` | `TIEMPO SETEADO OK` |
 | `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=60` |
@@ -107,19 +107,17 @@ IP Asignada        : 10.124.88.14
 
 ## 6. Sensores, Escáner BLE, Puerto Serial Secundario y Expansora
 
-Desde V07.23.00, BLE escanea en ventanas consecutivas de 5 s, con intervalo de radio de 100 ms y escucha de 99 ms. Mantiene convivencia con WiFi, filtro de duplicados y sincronización `onScanEnd`/mutex. El cierre y siguiente arranque se procesan en el loop. Se conserva el timeout y la espera de 30 s si falla el arranque del escaneo, sin agregar recuperación nueva.
+Desde `V08.00.00`, BLE escanea en ventanas asíncronas de 5 s con pausa de 300 ms entre ventanas, intervalo de radio de 100 ms y escucha de 40 ms (~40% de *duty cycle*) para convivir con WiFi, filtro de duplicados, `setMaxResults(64)` y sincronización `onScanEnd`/mutex (pausando automáticamente durante FOTA por WiFi). Al deshabilitar (`EN_BLE=0`), la ventana en curso cierra de forma segura sin `stop()` concurrente.
 
-La telemetría se publica por `DVL+STIME`: se conserva la última lectura disponible por MAC/tipo/UUID del período y se limpia la lista después del envío. Si el sensor apareció solo al inicio del período, esa lectura se publica; si no hubo nuevas lecturas durante el período siguiente, no se repite el anterior. En H4 Pro se mantienen las cuatro tramas `0x40`/`0x50`/`0x60`/`0x70`, la caché LRU de nombres y los subtópicos `INFO`/`IBEACON`/`ACCEL`/`TH` de Develoment.
+La primera lectura válida obtenida tras habilitar BLE se publica inmediatamente al cerrar la primera ventana; las lecturas siguientes se publican por `DVL+STIME` conservando la última disponible por MAC/tipo/UUID del período y limpiando la lista tras el envío (sin repetir períodos sin nuevas lecturas). En H4 Pro se mantienen las cuatro tramas `0x40`/`0x50`/`0x60`/`0x70`, la caché LRU de 32 nombres y los subtópicos `INFO`/`IBEACON`/`ACCEL`/`TH`. El filtro por nombre `MK` solo ingresa en caché si la trama es válida (`620A`, `EA01` o `FEAB`).
 
-EA01 y MOKO Door `620A` conservan `door` y `door_open`. La primera lectura válida por MAC solo establece referencia; luego publican por cambio de estado o por STIME. Como en el stash, se conserva únicamente el último cambio pendiente por MAC/tipo/UUID hasta que el loop lo publica. No hay FIFO: si apertura y cierre llegan antes de procesarlos, el último reemplaza al anterior. Si cambio y STIME coinciden puede haber dos mensajes. Al deshabilitar BLE se limpian pendientes y referencias.
+EA01 y MOKO Door `620A` conservan `door` y `door_open`. La primera lectura válida por MAC establece referencia; luego publican por cambio de estado (alimentando `MotorEventos` al instante y evitando duplicar el mismo dato si coincide con el tick de `STIME`) y por `STIME`. Se conserva únicamente el último cambio pendiente por MAC/tipo/UUID hasta su procesamiento. Al deshabilitar BLE se limpian pendientes y referencias.
 
-En todos los reportes BLE, `date` es la hora de armado del JSON. Con MQTT desconectado se guarda el JSON en Flash mediante la ruta existente. No se garantiza conservar cambios intermedios, recibir anuncios filtrados/perdidos por radio ni entrega MQTT ante fallos de transporte. El motor de eventos conserva su lógica y recibe las lecturas al cerrar el scan, sin esperar STIME.
+En todos los reportes BLE, `date` es la hora de armado del JSON. Con MQTT desconectado se guarda el JSON en Flash mediante la ruta existente. El motor de eventos recibe `battery_mv` (en **mV**, protegida ante ausencia de dato en tramas como `0x50`) al cerrar el escaneo y en transiciones de puerta.
 
-Ejemplo con STIME=60: primera lectura cerrada en t=2 s sin envío; apertura en t=10 s y cierre en t=15 s se publican si el loop alcanza a procesar cada cambio; en t=60 s se publica la última lectura del período. Si el loop estuvo ocupado entre t=9 s y t=16 s, podría publicarse solo el cierre. La prueba en banco debe comprobar el comportamiento con WiFi y MQTT activos.
+**Batería BLE (`V08.00.00` — cambio de contrato respecto a `V07.xx`):** la Lily publica únicamente `battery_mv` con los mV originales del anuncio (en `620A` con rango de sanidad `1000..15000 mV`). El cálculo de porcentaje y la selección de química/pilas se realizan en la plataforma. Se retiraron los campos JSON `% bat` y `battery_valid`, omitiéndose `battery_mv` cuando vale `0` o `0xFFFF` (H4 `0x50` no hereda batería).
 
-Batería BLE V07.23.00: la Lily publica únicamente `battery_mv` con los mV originales del anuncio. El cálculo de porcentaje y la selección de química/pilas se realizan en la plataforma. Retirados los perfiles, curvas, interpolación, límites por química y los campos JSON `% bat` y `battery_valid`. Se omite `battery_mv` si la trama no informa tensión, vale 0 o `0xFFFF`; H4 0x50 no hereda batería de otras tramas. Los mV del conjunto no se dividen por celda. El motor de eventos conserva su código y unidades; la integración deja de aportar porcentaje a `BLE_BAT`, sin reemplazarlo por mV.
-
-La entrada histórica `BLE_BAT` permanece definida en el motor, pero no recibe porcentaje local. La API omite su actualización con 0; ese valor inicial puede seguir siendo evaluado por reglas existentes. Revisar las reglas `BLE_BAT` con el autor del motor y trasladar batería a plataforma. Ver [Batería BLE](../PRD.md#431-batería-ble-tensión-original-para-cálculo-en-plataforma).
+La fuente `BLE_BAT` en `MotorEventos` evalúa **milivoltios (`mV`)** (ej. `< 2500`). Si un sensor aún no reportó una trama con `battery_mv` válido (`hasBat == false`), la regla no se evalúa para evitar falsas alarmas con `0`. Ver [Batería BLE](../PRD.md#431-batería-ble-tensión-original-para-cálculo-en-plataforma).
 
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
@@ -246,7 +244,7 @@ DVL+SEVT=<id>,<en>,<fuente>,<operador>,<umbral>,<ton_seg>,<accion>,<modo>
     * `BLE_MOV[:<mac>]`: Sensor PIR / Movimiento (`1` = movimiento detectado, `0` = reposo).
     * `BLE_TEMP[:<mac>]`: Temperatura ambiental transmitida por baliza BLE (en °C).
     * `BLE_HUM[:<mac>]`: Humedad relativa ambiental BLE (en % HR).
-    * `BLE_BAT[:<mac>]`: Entrada histórica de porcentaje, conservada en el motor; sin actualización desde BLE en V07.23.00. Revisar reglas existentes; la plataforma calcula batería a partir de `battery_mv`.
+    * `BLE_BAT[:<mac>]`: Tensión de batería de la baliza BLE en **milivoltios (`mV`)** (desde `V08.00.00`, ej. `< 2500`; no se evalúa hasta recibir una trama con `battery_mv` válido). La plataforma calcula el porcentaje a partir de `battery_mv`.
     > **Identificación de Sensor BLE (`:<mac>`):** En instalaciones con múltiples balizas BLE recibidas simultáneamente, se puede especificar la dirección MAC del sensor deseado separada por dos puntos (ej. `BLE_TEMP:D47DA699A56B` o usando los últimos 4 caracteres `BLE_TEMP:A56B`). Si se omite la MAC (ej. `BLE_TEMP`), la regla evaluará la última baliza recibida en el sistema (modo genérico).
   * **Salud y Diagnóstico del Hardware (ESP32):**
     * `TEMP_MCU`: Temperatura interna del silicio ESP32 (en °C, vía sensor integrado).

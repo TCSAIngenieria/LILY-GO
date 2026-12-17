@@ -1,4 +1,5 @@
 #include "FOTA.h"
+#include "BLE_MOKO.h"
 #include "Debug.h"
 #include <WiFi.h>              // Necesario para WiFi.status() y WL_CONNECTED
 #include <WiFiClientSecure.h>  // Para conexion HTTPS y client.setInsecure()
@@ -203,6 +204,7 @@ void FOTAClass::startUpdate(const String& url) {
   // 1. Intentar FOTA por WiFi
   if (WiFi.status() == WL_CONNECTED) {
     DVL_PRINTLN("[FOTA] Detectada conexion WiFi. Descargando...");
+    setBlePausedForFota(true);
     if (protocol.equalsIgnoreCase("https")) {
       WiFiClientSecure wifiSecure;
       wifiSecure.setInsecure();
@@ -210,6 +212,9 @@ void FOTAClass::startUpdate(const String& url) {
     } else {
       WiFiClient wifiNormal;
       success = realizarFOTAGenerico(&wifiNormal, host, port, path, timeout);
+    }
+    if (!success) {
+      setBlePausedForFota(false);
     }
   }
   // 2. Intentar FOTA por Modem GPRS

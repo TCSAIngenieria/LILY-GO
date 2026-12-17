@@ -42,7 +42,7 @@ enum EventSource {
   EVT_SRC_BLE_MOV,   // Sensor PIR / Movimiento (1=movimiento, 0=reposo)
   EVT_SRC_BLE_TEMP,  // Temperatura BLE (°C)
   EVT_SRC_BLE_HUM,   // Humedad BLE (%)
-  EVT_SRC_BLE_BAT,   // Batería sensor BLE (%)
+  EVT_SRC_BLE_BAT,   // Batería sensor BLE (mV)
   // 3. Salud y Diagnóstico del Hardware (ESP32)
   EVT_SRC_TEMP_MCU,  // Temperatura interna ESP32 (°C)
   EVT_SRC_HEAP,      // Memoria RAM libre (bytes)

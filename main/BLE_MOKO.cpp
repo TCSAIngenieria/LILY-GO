@@ -8,9 +8,15 @@
 #include <vector>
 
 extern uint en_ble;
-uint8_t bleDebugLevel = 0;
+std::atomic<uint8_t> bleDebugLevel{0};
+static std::atomic<bool> _blePausedForFota{false};
+
+void setBlePausedForFota(bool paused) { _blePausedForFota.store(paused); }
+bool isBlePausedForFota() { return _blePausedForFota.load(); }
 
 static std::vector<std::string> bleDebugSeen;
+static const size_t MAX_BLE_DEBUG_SEEN = 64;
+static const size_t MAX_DOOR_STATES = 32;
 
 static std::vector<MokoSensorData> _tempDataList;
 static std::vector<MokoSensorData> _h4DataList;
@@ -108,7 +114,10 @@ static bool mokoDoorTryParseAdvertisement(
   data.pirValid = true;
   data.hasMotionStatus = true;
 
-  data.batteryMv = batteryMv;
+  // Rango amplio de sanidad (1 V a 15 V) para admitir packs multi-celda y filtrar basura.
+  if (batteryMv >= 1000 && batteryMv <= 15000) {
+    data.batteryMv = batteryMv;
+  }
 
   data.ibeaconUuid = "";
   for (int i = 4; i <= 19; i++) {
@@ -167,7 +176,7 @@ private:
 
   void processResult(const NimBLEAdvertisedDevice *advertisedDevice) {
     std::string macAddress = advertisedDevice->getAddress().toString();
-    if (bleDebugLevel >= 2) {
+    if (bleDebugLevel.load() >= 2) {
       bool seen = false;
       for (const auto &mac : bleDebugSeen) {
         if (mac == macAddress) {
@@ -175,7 +184,7 @@ private:
           break;
         }
       }
-      if (!seen) {
+      if (!seen && bleDebugSeen.size() < MAX_BLE_DEBUG_SEEN) {
         bleDebugSeen.push_back(macAddress);
         DVL_PRINTF("[BLE] name=%s MAC=%s RSSI=%d\n",
                    advertisedDevice->haveName()
@@ -186,10 +195,14 @@ private:
     }
 
     String cleanMac = cleanMacAddress(macAddress);
-    bool named = advertisedDevice->haveName() &&
-                 (advertisedDevice->getName().find("DVL") != std::string::npos ||
-                  advertisedDevice->getName().find("PaPeR") != std::string::npos ||
-                  advertisedDevice->getName().find("MK") != std::string::npos);
+    bool hasBrandName =
+        advertisedDevice->haveName() &&
+        (advertisedDevice->getName().find("DVL") != std::string::npos ||
+         advertisedDevice->getName().find("PaPeR") != std::string::npos);
+    bool hasMkName =
+        advertisedDevice->haveName() &&
+        advertisedDevice->getName().find("MK") != std::string::npos;
+    bool named = hasBrandName || hasMkName;
 
     // ==================== MOKO BEACONX PRO (H4 Pro) ====================
     bool isMoko = false;
@@ -209,11 +222,16 @@ private:
     }
 
     if (named) {
-      rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
+      if (hasBrandName) {
+        rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
+      }
 
       // MOKO Door usa manufacturer data; darle prioridad sobre los slots FEAB.
       MokoSensorData doorData;
       if (mokoDoorTryParseAdvertisement(advertisedDevice, doorData)) {
+        if (!hasBrandName) {
+          rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
+        }
         storeLatest(_tempDataList, doorData);
         owner->noteDoor(doorData);
         _foundDevice = true;
@@ -417,6 +435,9 @@ private:
       if (h4Data.valid &&
           (h4Data.frameType == 0x40 || h4Data.frameType == 0x50 ||
            h4Data.frameType == 0x60 || h4Data.frameType == 0x70)) {
+        if (hasMkName && !hasBrandName) {
+          rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
+        }
         storeLatest(_h4DataList, h4Data);
       }
       return;
@@ -488,6 +509,9 @@ private:
         _tempData.rssi = advertisedDevice->getRSSI();
         _tempData.lastUpdate = millis();
 
+        if (hasMkName && !hasBrandName) {
+          rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
+        }
         storeLatest(_tempDataList, _tempData);
         if (_tempData.hasDoorOpen) {
           owner->noteDoor(_tempData);
@@ -533,6 +557,9 @@ private:
 
         }
 
+        if (hasMkName && !hasBrandName) {
+          rememberNamedDevice(cleanMac, String(advertisedDevice->getName().c_str()));
+        }
         storeLatest(_tempDataList, _tempData);
         _foundDevice = true;
       }
@@ -572,40 +599,51 @@ void BLEMokoScanner::begin() {
   NimBLEDevice::setScanFilterMode(2); // misma MAC con distintos slots de datos
   NimBLEDevice::init("LILY-GO-BLE");
   pBLEScan = NimBLEDevice::getScan();
+  if (pBLEScan == nullptr) {
+    DVL_PRINTLN("Error: NimBLEDevice::getScan() devolvio nulo");
+    return;
+  }
   pBLEScan->setScanCallbacks(new MyAdvertisedDeviceCallbacks(this));
   pBLEScan->setActiveScan(
       true); // Active scan to get Scan Response (Data might be there)
   pBLEScan->setInterval(100);
-  pBLEScan->setWindow(99);
+  pBLEScan->setWindow(40); // Coexistencia WiFi/BLE (~40% duty cycle)
   pBLEScan->setDuplicateFilter(true); // Filter duplicates in a single scan session
-  pBLEScan->setMaxResults(0);
+  pBLEScan->setMaxResults(64);
   _initialized = true;
 }
 
 void BLEMokoScanner::loop() {
   if (!en_ble) {
     bool wasEnabled = scanEnabled.exchange(false);
+    if (!wasEnabled && !_scanning) {
+      return;
+    }
+    bool stillScanning = (_initialized && pBLEScan != nullptr && pBLEScan->isScanning());
     if (_bleMutex != nullptr) {
       xSemaphoreTake(_bleMutex, portMAX_DELAY);
       _acceptResults = false;
+      if (!stillScanning) {
+        _scanComplete = false;
+        _tempDataList.clear();
+        _h4DataList.clear();
+        bleDebugSeen.clear();
+      }
       xSemaphoreGive(_bleMutex);
     }
-    if (_initialized && pBLEScan->isScanning()) {
-      pBLEScan->stop();
+    if (wasEnabled && dataMutex != nullptr &&
+        xSemaphoreTake(dataMutex, portMAX_DELAY) == pdTRUE) {
+      latestData.clear();
+      doorChanges.clear();
+      doorStates.clear();
+      newDataAvailable = false;
+      xSemaphoreGive(dataMutex);
     }
-    if (wasEnabled) {
-      if (dataMutex != nullptr && xSemaphoreTake(dataMutex, portMAX_DELAY) == pdTRUE) {
-        latestData.clear();
-        doorChanges.clear();
-        doorStates.clear();
-        newDataAvailable = false;
-        xSemaphoreGive(dataMutex);
-      }
+    if (!stillScanning) {
+      _scanning = false;
+      lastScanTime = 0;
+      _scanStartFailed = false;
     }
-    _scanning = false;
-    _scanComplete = false;
-    lastScanTime = 0;
-    _scanStartFailed = false;
     return;
   }
   if (!_initialized) {
@@ -616,14 +654,17 @@ void BLEMokoScanner::loop() {
   }
   scanEnabled.store(true);
 
+  if (isBlePausedForFota() && !_scanning) {
+    return;
+  }
+
   unsigned long now = millis();
 
   if (!_scanning) {
-    // Conservar la pausa de 30 s ante un fallo de start de Develoment.
-    // Las ventanas exitosas se encadenan sin esa pausa.
+    // Pausa de 30 s tras fallo de inicio; entre ventanas exitosas se respeta SCAN_INTERVAL (300 ms).
     const unsigned long wait = _scanStartFailed ? 30000UL : SCAN_INTERVAL;
     if (now - lastScanTime > wait) {
-      if (bleDebugLevel >= 2) {
+      if (bleDebugLevel.load() >= 2) {
         DVL_PRINTLN("Iniciando escaneo NimBLE no bloqueante...");
       }
       if (_bleMutex != nullptr) {
@@ -707,7 +748,7 @@ void BLEMokoScanner::loop() {
   }
 
   if (pBLEScan != nullptr) {
-    if (bleDebugLevel >= 2) {
+    if (bleDebugLevel.load() >= 2) {
       DVL_PRINT("Anuncios BLE procesados: ");
       DVL_PRINTLN(_scanResultCount);
     }
@@ -750,18 +791,22 @@ void BLEMokoScanner::loop() {
 
 void BLEMokoScanner::noteDoor(const MokoSensorData &data) {
   if (!scanEnabled.load() || dataMutex == nullptr ||
-      xSemaphoreTake(dataMutex, portMAX_DELAY) != pdTRUE) return;
+      xSemaphoreTake(dataMutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
   if (data.valid && (data.hasDoorOpen || data.hasDoorStatus)) {
     const bool open = data.hasDoorOpen ? data.doorOpen : data.door != 0;
-    for (auto &state : doorStates) {
-      if (state.first == data.mac) {
-        if (state.second != open) {
-          state.second = open;
+    for (auto it = doorStates.begin(); it != doorStates.end(); ++it) {
+      if (it->first == data.mac) {
+        if (it->second != open) {
           storeLatest(doorChanges, data);
         }
+        doorStates.erase(it);
+        doorStates.emplace_back(data.mac, open);
         xSemaphoreGive(dataMutex);
         return;
       }
+    }
+    if (doorStates.size() >= MAX_DOOR_STATES) {
+      doorStates.erase(doorStates.begin());
     }
     // Primera lectura: referencia, sin publicacion inmediata.
     doorStates.emplace_back(data.mac, open);
