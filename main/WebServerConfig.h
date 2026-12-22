@@ -9,6 +9,7 @@ extern WebServer server;
 extern WebServer adminServer;
 extern String ssid;
 extern String password;
+extern bool wifiReconfigPending;
 
 void handleRoot();
 void handleSave();

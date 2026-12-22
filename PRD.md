@@ -61,7 +61,7 @@ graph TD
 ### 3.2 Modos de Conectividad de Red y AP Bridge (Smart Switching)
 El firmware gestiona dos interfaces de red físicas (WiFi y GPRS celular) y permite tres modos de conectividad mediante el parámetro `en_wifi` persistido en la flash NVS:
 1.  **Modo 0 (WiFi Deshabilitado):** La radio WiFi se apaga por completo. El canal de comunicación de telemetría y diagnóstico del dispositivo opera única y exclusivamente a través del módem celular GPRS (SIM7000).
-2.  **Modo 1 (WiFi Cliente / STA):** Es el modo preferido para comunicación de bajo costo. El equipo actúa como cliente (STA) e intenta conectarse a la red WiFi local cuyas credenciales se encuentran en la flash. Si la conexión WiFi o al Broker MQTT falla, conmuta automáticamente a la red móvil GPRS como respaldo de datos.
+2.  **Modo 1 (WiFi Cliente / STA):** Es el modo preferido para comunicación de bajo costo. El equipo actúa como cliente (STA) e intenta conectarse a la red WiFi configurada en NVS (vía portal AP o `DVL+SWIFI=<ssid>,<password>`, consultable con `DVL+QWIFI`). Si la asociación WiFi falla **o** si el AP sigue encendido pero falla la conexión al Broker MQTT **3 veces consecutivas** (`WIFI_MQTT_MAX_FAILS = 3`, caso "WiFi sin Internet"), apaga la asociación STA temporalmente sin borrar credenciales NVS y conmuta automáticamente al módem celular GPRS, reintentando WiFi cada 1 hora solo si hay SSID configurado.
 3.  **Modo 2 (AP Bridge / SoftAP):** El equipo actúa como Hub o Gateway local (ver Sección 6), levantando una red WiFi local oculta para recibir y retransmitir los datos de hasta 10 estaciones NodeMCU cliente. En este modo, el canal de salida al Broker MQTT externo se rutea permanentemente por el módem celular GPRS.
 4.  **Monitoreo de Enlace:** En caso de que se pierda la conexión MQTT por más de **5 minutos** (MQTT_TIMEOUT), el sistema fuerza un ciclo de reconexión profunda o reinicio de los periféricos asociados.
 
@@ -206,7 +206,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
   "longitud": "-58.3816",
   "Tension_principal": 5.08,
   "Tension_backup": 4.208701,
-  "Version": "V08.00.00",
+  "Version": "V08.01.00",
   "reboot_count": 12,
   "conn_type": "GPRS",
   "conn_detail": "SIM7000 LTE-M",

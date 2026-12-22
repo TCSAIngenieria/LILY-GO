@@ -21,7 +21,7 @@ El firmware está orientado a la monitorización remota de activos, permitiendo:
 
 #### Conectividad y Protocolos
 - **MQTT:** Protocolo principal para envío de datos y recepción de comandos.
-- **Modo Híbrido:** Prioriza la conexión WiFi cuando está disponible; cambia automáticamente a GPRS en caso contrario.
+- **Modo Híbrido con Failover Inteligente (`V08.01.00`):** Prioriza WiFi cuando está disponible y con acceso real al broker MQTT; si cae el enlace físico WiFi **o** se acumulan 3 fallos consecutivos de conexión MQTT estando asociado a un AP sin Internet, desconecta STA temporalmente y conmuta automáticamente al módem celular GPRS (reintento horario solo si existe SSID configurado). Credenciales gestionables también por CLI/MQTT mediante `DVL+SWIFI=<ssid>,<password>` y `DVL+QWIFI`.
 - **Sincronización Horaria UTC (`ClockSync`):** Sincronización no bloqueante en GSM mediante `+CNTP` modo 1 (UTC puro vía URC), respaldo de red `*PSUTTZ` y fix GPS, además de NTP estándar cuando opera por WiFi.
 - **Keep Alive Configurable:** Trama de diagnóstico con intervalo persistente en Flash configurable mediante `DVL+SKA=<seg>` y `DVL+QKA` (`900 s` por defecto).
 - **Diagnóstico WiFi por Serial:** Al conectarse o reconectarse, informa ID LILY, SSID/BSSID, MAC, hostname, IP, máscara, gateway, DNS, canal, RSSI y destino MQTT sin exponer la contraseña.

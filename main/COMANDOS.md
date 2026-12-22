@@ -22,7 +22,7 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM (normalizado en mayúsculas y sin espacios), actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
-| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V08.00.00` |
+| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V08.01.00` |
 | `DVL+RESET` | Ejecuta un reinicio inmediato por software del microcontrolador ESP32 (`ESP.restart()`). | `DVL+RESET` | `>> Reiniciando dispositivo...` |
 | `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (entero `> 0` segundos). | `DVL+STIME=60` | `TIEMPO SETEADO OK` |
 | `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=60` |
@@ -77,8 +77,10 @@ IP Asignada        : 10.124.88.14
 
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
-| `DVL+EN_WIFI=<modo>` | Configura en caliente el modo de operación de la interfaz WiFi:<br>• `0`: **Deshabilitado** (apaga radio WiFi; el equipo transmite exclusivamente por módem celular).<br>• `1`: **Cliente Estándar (STA)** (conecta a la red WiFi configurada con fallback automático a GPRS).<br>• `2`: **Gateway AP Bridge** (levanta punto de acceso oculto local para concentrar satélites NodeMCU y salir a Internet por módem celular). | `DVL+EN_WIFI=2` | `>> HABILITADO WIFI AP BRIDGE` |
+| `DVL+EN_WIFI=<modo>` | Configura en caliente el modo de operación de la interfaz WiFi:<br>• `0`: **Deshabilitado** (apaga radio WiFi; el equipo transmite exclusivamente por módem celular).<br>• `1`: **Cliente Estándar (STA)** (conecta a la red WiFi configurada con fallback automático a GPRS ante caída física de WiFi **o** tras **3 fallos consecutivos** de conexión al broker MQTT por WiFi sin Internet; reintento horario si hay SSID configurado).<br>• `2`: **Gateway AP Bridge** (levanta punto de acceso oculto local para concentrar satélites NodeMCU y salir a Internet por módem celular). | `DVL+EN_WIFI=2` | `>> HABILITADO WIFI AP BRIDGE` |
 | `DVL+QEN_WIFI` | Consulta el modo de operación WiFi configurado actualmente (`0`, `1` o `2`). | `DVL+QEN_WIFI` | `EN_WIFI=2` |
+| `DVL+SWIFI=<ssid>,<password>` | Configura y persiste en NVS (`"wifi"`) las credenciales de la red WiFi cliente (respeta mayúsculas/minúsculas y espacios internos del SSID). Admite red abierta (`<password>` vacío, ej. `DVL+SWIFI=RedAbierta,`) y borrado (`DVL+SWIFI=,`). Valida SSID `1..32` y password vacío o `8..63` caracteres. En modo `EN_WIFI=1` se aplica en el siguiente ciclo de `loop()` para no perder el ACK MQTT. | `DVL+SWIFI=MiRed,Clave1234` | `>> WIFI CONFIGURADO: SSID=MiRed (RECONECTANDO)` |
+| `DVL+QWIFI` | Consulta las credenciales WiFi guardadas (incluye contraseña visible), el modo `EN_WIFI`, el estado de asociación STA (IP y RSSI si está conectado) y el transporte activo (`WIFI`, `GPRS` o `NINGUNO`). | `DVL+QWIFI` | `WIFI_SSID=MiRed \| PASS=Clave1234 \| EN_WIFI=1 \| ESTADO=CONECTADO (IP 192.168.1.50, RSSI -62 dBm) \| ACTIVO=WIFI` |
 
 ### Parámetros Técnicos de la Red Local AP Bridge (`DVL+EN_WIFI=2`)
 * **SSID:** `LILYGO_BRIDGE_NET` *(Red oculta / Hidden SSID)*

@@ -15,6 +15,7 @@ extern TinyGsm modem;
 #include <errno.h>
 #include "MotorEventos.h"
 #include "TensionAlimentacion.h"
+#include "WebServerConfig.h"
 #include <atomic>
 
 extern Preferences preferences;
@@ -604,6 +605,48 @@ String procesarComando(String comando) {
     }
   }
 
+  /*comando para configurar credenciales WiFi (DVL+SWIFI=<ssid>,<password> o DVL+SWIFI=, para borrar)*/
+  else if (comando.startsWith("DVL+SWIFI=")) {
+    String args = comando.substring(String("DVL+SWIFI=").length());
+    int commaIdx = args.indexOf(',');
+    if (commaIdx == -1) {
+      respuesta = "[ERR] Formato incorrecto. Uso: DVL+SWIFI=<ssid>,<password> (o DVL+SWIFI=, para borrar)";
+    } else {
+      String nuevoSsid = args.substring(0, commaIdx);
+      String nuevoPass = args.substring(commaIdx + 1);
+      nuevoSsid.trim();
+      nuevoPass.trim();
+
+      if (nuevoSsid.length() == 0 && nuevoPass.length() == 0) {
+        ssid = "";
+        password = "";
+        preferences.begin("wifi", false);
+        preferences.putString("ssid", "");
+        preferences.putString("password", "");
+        preferences.end();
+        wifiReconfigPending = true;
+        respuesta = ">> WIFI BORRADO OK";
+      } else if (nuevoSsid.length() < 1 || nuevoSsid.length() > 32) {
+        respuesta = "[ERR] SSID invalido (debe tener entre 1 y 32 caracteres)";
+      } else if (nuevoPass.length() != 0 && (nuevoPass.length() < 8 || nuevoPass.length() > 63)) {
+        respuesta = "[ERR] Password WiFi invalido (vacio para red abierta o de 8 a 63 caracteres)";
+      } else {
+        ssid = nuevoSsid;
+        password = nuevoPass;
+        preferences.begin("wifi", false);
+        preferences.putString("ssid", ssid);
+        preferences.putString("password", password);
+        preferences.end();
+        wifiReconfigPending = true;
+        if (en_wifi == 1) {
+          respuesta = ">> WIFI CONFIGURADO: SSID=" + ssid + " (RECONECTANDO)";
+        } else {
+          respuesta = ">> WIFI CONFIGURADO: SSID=" + ssid + " (GUARDADO EN FLASH, EN_WIFI=" + String(en_wifi) + ")";
+        }
+      }
+    }
+  }
+
   /* comando para configurar tramas:
      DVL+MODBUS=idx,ID,FUNC,ADDR,QTY
      idx: 1..MODBUS_MAX_FRAMES, ID/FUNC/ADDR/QTY en decimal o 0xNN hex
@@ -879,6 +922,22 @@ String procesarComando(String comando) {
     en_wifi = preferences.getUInt("wifi", 1);
     preferences.end();
     respuesta = "EN_WIFI=" + String(en_wifi);
+
+  } else if (comando == "DVL+QWIFI") {
+    String ssidMostrado = ssid.length() > 0 ? ssid : "(VACIO)";
+    String passMostrado = password.length() > 0 ? password : "(SIN_PASS)";
+    String estadoWifi = (WiFi.status() == WL_CONNECTED)
+                            ? ("CONECTADO (IP " + WiFi.localIP().toString() + ", RSSI " + String(WiFi.RSSI()) + " dBm)")
+                            : "DESCONECTADO";
+    String transporteActivo = "NINGUNO";
+    if (TINY_GSM_USE_WIFI && WiFi.status() == WL_CONNECTED) {
+      transporteActivo = "WIFI";
+    } else if (TINY_GSM_USE_GPRS && en_modem && (isGprsActive || isModemConnected)) {
+      transporteActivo = "GPRS";
+    }
+    respuesta = "WIFI_SSID=" + ssidMostrado + " | PASS=" + passMostrado +
+                " | EN_WIFI=" + String(en_wifi) + " | ESTADO=" + estadoWifi +
+                " | ACTIVO=" + transporteActivo;
 
   } else if (comando.startsWith("EXP+")) {
     // Reenvia el comando al puerto serial secundario

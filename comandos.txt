@@ -28,6 +28,7 @@ Este documento detalla todos los comandos disponibles en el sistema, su sintaxis
 | `DVL+SPARSE=<char>` | Establece el carácter separador de campos en la trama. | `DVL+SPARSE=;` |
 | `DVL+STIME=<seg>` | Establece el intervalo de publicación de datos (en segundos). | `DVL+STIME=60` |
 | `DVL+SKA=<seg>` | Establece el intervalo de publicación de la trama Keep Alive en segundos (por defecto `900`). | `DVL+SKA=900` |
+| `DVL+SWIFI=<ssid>,<password>` | Configura y guarda en Flash las credenciales WiFi (respeta mayúsculas/minúsculas). Password vacío para red abierta; `DVL+SWIFI=,` borra credenciales. | `DVL+SWIFI=MiRed,Clave1234` |
 
 ### Habilitaciones (Flags)
 
@@ -163,7 +164,7 @@ Estos comandos devuelven el estado actual de las configuraciones.
 
 | Comando | Retorna (Ejemplo) | Descripción |
 | :--- | :--- | :--- |
-| `DVL+VER` | `VERSION=V08.00.00` | Versión del firmware. |
+| `DVL+VER` | `VERSION=V08.01.00` | Versión del firmware. |
 | `DVL+QTIME` | `TIME=60` | Intervalo de publicación. |
 | `DVL+QKA` | `KEEP_ALIVE=900` | Intervalo de publicación de la trama Keep Alive (segundos). |
 | `DVL+QEVT=<id>` | `EV0=1,VPRIN,<,11.50,30,MQTT,ONESHOT` | Configuración de la regla de evento `<id>` (`0..3`). |
@@ -181,6 +182,7 @@ Estos comandos devuelven el estado actual de las configuraciones.
 | `DVL+QEN_SERIAL`| `EN_SERIAL=0` | Estado de puerto serial secundario. |
 | `DVL+QEN_MODBUS`| `EN_MODBUS=1` | Estado de Modbus. |
 | `DVL+QEN_BLE` | `EN_BLE=1` | Estado del escaneo y publicacion de sensores BLE. |
+| `DVL+QWIFI` | `WIFI_SSID=MiRed \| PASS=Clave1234 \| EN_WIFI=1 \| ESTADO=CONECTADO (...) \| ACTIVO=WIFI` | Credenciales WiFi (con contraseña visible), estado STA y transporte activo. |
 | `DVL+QDBG_BLE` | `DBG_BLE=0` | Nivel de diagnóstico BLE activo. |
 | `DVL+QMODBUS` | `[OK] MODBUS#1 ID=0x01 FUNC=0x03 ADDR=0x0064 QTY=0x0002` | Lista la configuración Modbus. |
 | `DVL+QFIL` | `FIL0=...` | Configuración de filtros ADC. |

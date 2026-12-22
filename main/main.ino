@@ -53,7 +53,7 @@ HardwareSerial SensorSerial(2); // UART2
 #define LED_PIN 2
 #define WDT_TIMEOUT 120 // segundos para que reinicie por watchdog
 
-String versionado = "V08.00.00";
+String versionado = "V08.01.00";
 
 /*VARIABLES MQTT*/
 unsigned long ledTimer = 0;
@@ -85,6 +85,9 @@ extern uint en_wifi;
 // WIFI
 extern bool wifiConfigurado;
 unsigned long configure_wifi_time = 0;
+bool wifiReconfigPending = false;
+int wifiMqttFailCount = 0;
+const int WIFI_MQTT_MAX_FAILS = 3;
 
 Preferences preferences;
 
@@ -368,12 +371,17 @@ void setup() {
   } else if (en_wifi == 2) {
     wifiConfigurado = false;
     TINY_GSM_USE_WIFI = false;
-    TINY_GSM_USE_GPRS = true;
+    TINY_GSM_USE_GPRS = (en_modem != 0);
     iniciarBridgeAP();
   } else {
     wifiConfigurado = false;
-    TINY_GSM_USE_WIFI = false;
-    TINY_GSM_USE_GPRS = true;
+    if (en_modem) {
+      TINY_GSM_USE_WIFI = false;
+      TINY_GSM_USE_GPRS = true;
+    } else {
+      TINY_GSM_USE_WIFI = true;
+      TINY_GSM_USE_GPRS = false;
+    }
   }
 
   lectura_flash();
@@ -402,6 +410,9 @@ void loop() {
   mqtt.loop();
   if (mqtt.connected()) {
     mqttUltimaConexionOK = millis();
+    if (TINY_GSM_USE_WIFI) {
+      wifiMqttFailCount = 0;
+    }
   }
   unsigned long now = millis();
   static unsigned long unahora = 0;
@@ -558,29 +569,63 @@ void loop() {
   // ========== FASE GPRS/WIFI ==========
   if (faseGPRS_WIFI) {
 
+    if (wifiReconfigPending) {
+      wifiReconfigPending = false;
+      wifiMqttFailCount = 0;
+      lastReconnectAttempt = 0;
+      if (en_wifi == 1) {
+        mqtt.disconnect();
+        if (ssid.length() > 0) {
+          DVL_PRINTLN("[WIFI] Aplicando nueva configuracion WiFi: " + ssid);
+          WiFi.disconnect(false, false);
+          TINY_GSM_USE_WIFI = true;
+          TINY_GSM_USE_GPRS = false;
+        } else {
+          DVL_PRINTLN("[WIFI] Credenciales WiFi borradas.");
+          WiFi.disconnect(true, false);
+          if (en_modem) {
+            TINY_GSM_USE_WIFI = false;
+            TINY_GSM_USE_GPRS = true;
+          }
+        }
+      }
+    }
+
     if (now - unahora >= (60UL * 1000UL * 60UL)) { // contador 1 hora
       unahora = now;
-      if (en_wifi == 1 && WiFi.status() != WL_CONNECTED) {
+      if (en_wifi == 1 && ssid.length() > 0 && WiFi.status() != WL_CONNECTED) {
+        DVL_PRINTLN("[WIFI] Reintento periodico (1h) de conexion a red WiFi...");
+        wifiMqttFailCount = 0;
+        lastReconnectAttempt = 0;
         TINY_GSM_USE_WIFI = true;
         TINY_GSM_USE_GPRS = false;
       }
     }
 
-    if (TINY_GSM_USE_WIFI == true && TINY_GSM_USE_GPRS == false &&
-        WiFi.status() != WL_CONNECTED) {
+    if (TINY_GSM_USE_WIFI && !TINY_GSM_USE_GPRS) {
       if (activeMqttClient != 1) {
         mqtt.disconnect();
         mqtt.setClient(espClient);
         activeMqttClient = 1;
+        lastReconnectAttempt = 0;
       }
-      conectar_WiFi();
+      if (WiFi.status() != WL_CONNECTED) {
+        if (ssid.length() > 0) {
+          conectar_WiFi();
+        } else if (en_modem) {
+          WiFi.disconnect(true, false);
+          TINY_GSM_USE_WIFI = false;
+          TINY_GSM_USE_GPRS = true;
+        }
+      }
 
-    } else if (TINY_GSM_USE_WIFI == false && TINY_GSM_USE_GPRS == true && en_modem) {
+    } else if (!TINY_GSM_USE_WIFI && TINY_GSM_USE_GPRS && en_modem) {
 
       if (activeMqttClient != 2) {
         mqtt.disconnect();
         mqtt.setClient(gsmClient);
         activeMqttClient = 2;
+        lastReconnectAttempt = 0;
       }
       updateNetworkConnection(modem); // Conexion y registro celular no bloqueante
 
@@ -639,9 +684,39 @@ void loop() {
     uint32_t t = millis();
     if (lastReconnectAttempt == 0 || t - lastReconnectAttempt > 10000) {
       lastReconnectAttempt = t;
+      if (TINY_GSM_USE_WIFI && activeMqttClient != 1) {
+        mqtt.setClient(espClient);
+        activeMqttClient = 1;
+      } else if (TINY_GSM_USE_GPRS && activeMqttClient != 2) {
+        mqtt.setClient(gsmClient);
+        activeMqttClient = 2;
+      }
       esp_task_wdt_reset();
-      mqttConnect();
+      bool mqttOk = mqttConnect();
       esp_task_wdt_reset();
+
+      if (TINY_GSM_USE_WIFI) {
+        if (mqttOk) {
+          wifiMqttFailCount = 0;
+        } else {
+          wifiMqttFailCount++;
+          DVL_PRINTF("[WIFI] Fallo conexion MQTT sobre WiFi (%d/%d)\n",
+                     wifiMqttFailCount, WIFI_MQTT_MAX_FAILS);
+          if (en_modem && wifiMqttFailCount >= WIFI_MQTT_MAX_FAILS) {
+            DVL_PRINTLN("[WIFI->GPRS] WiFi asociado pero sin acceso al broker MQTT. Conmutando a modem celular...");
+            wifiMqttFailCount = 0;
+            mqtt.disconnect();
+            if (en_wifi == 1) {
+              WiFi.disconnect(true, false);
+            }
+            TINY_GSM_USE_WIFI = false;
+            TINY_GSM_USE_GPRS = true;
+            unahora = millis();
+            lastReconnectAttempt = 0;
+            mqttUltimaConexionOK = millis();
+          }
+        }
+      }
     }
   }
 
@@ -1155,11 +1230,20 @@ void imprimirDiagnosticoWiFi() {
 }
 
 void conectar_WiFi() {
-  if (en_wifi != 1) {
-    DVL_PRINTLN("WiFi no habilitado en modo Cliente (EN_WIFI != 1).");
+  if (en_wifi != 1 || ssid.length() == 0) {
+    if (en_wifi != 1) {
+      DVL_PRINTLN("WiFi no habilitado en modo Cliente (EN_WIFI != 1).");
+    } else {
+      DVL_PRINTLN("WiFi sin SSID configurado.");
+    }
     wifiConfigurado = false;
-    TINY_GSM_USE_WIFI = false;
-    TINY_GSM_USE_GPRS = true;
+    if (en_modem) {
+      TINY_GSM_USE_WIFI = false;
+      TINY_GSM_USE_GPRS = true;
+    } else {
+      TINY_GSM_USE_WIFI = true;
+      TINY_GSM_USE_GPRS = false;
+    }
     return;
   }
 
@@ -1177,13 +1261,20 @@ void conectar_WiFi() {
   if (WiFi.status() == WL_CONNECTED) {
     DVL_PRINTLN("Conectado a WiFi!");
     wifiConfigurado = true;
+    wifiMqttFailCount = 0;
     TINY_GSM_USE_WIFI = true;
     TINY_GSM_USE_GPRS = false;
     imprimirDiagnosticoWiFi();
   } else {
-    DVL_PRINTLN("No se pudo conectar a WiFi. Esperando boton...");
+    DVL_PRINTLN("No se pudo conectar a WiFi.");
     wifiConfigurado = false;
-    TINY_GSM_USE_WIFI = false;
-    TINY_GSM_USE_GPRS = true;
+    if (en_modem) {
+      WiFi.disconnect(true, false);
+      TINY_GSM_USE_WIFI = false;
+      TINY_GSM_USE_GPRS = true;
+    } else {
+      TINY_GSM_USE_WIFI = true;
+      TINY_GSM_USE_GPRS = false;
+    }
   }
 }
