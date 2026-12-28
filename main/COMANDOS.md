@@ -22,10 +22,10 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM (normalizado en mayúsculas y sin espacios), actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
-| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V08.01.00` |
+| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V09.00.00` |
 | `DVL+RESET` | Ejecuta un reinicio inmediato por software del microcontrolador ESP32 (`ESP.restart()`). | `DVL+RESET` | `>> Reiniciando dispositivo...` |
-| `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (entero `> 0` segundos). | `DVL+STIME=60` | `TIEMPO SETEADO OK` |
-| `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=60` |
+| `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (entero `> 0` segundos; por defecto de fábrica **`300 s`** desde `V09.00.00`). | `DVL+STIME=300` | `TIEMPO SETEADO OK` |
+| `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=300` |
 | `DVL+SKA=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de la trama Keep Alive (en segundos, por defecto 900s; al arrancar envía una primera trama inmediata al conectar a MQTT). | `DVL+SKA=900` | `KEEP ALIVE SETEADO OK` |
 | `DVL+QKA` | Consulta el intervalo de publicación de la trama Keep Alive configurado actualmente. | `DVL+QKA` | `KEEP_ALIVE=900` |
 | `DVL+FOTA=<url>` | Inicia una actualización remota de firmware (FOTA) descargando el binario desde la URL indicada (soporta WiFi o GPRS según la interfaz activa). | `DVL+FOTA=http://servidor.com/fw/iot_lite_v071800.bin` | `FOTA_INICIADA` |
@@ -117,7 +117,7 @@ EA01 y MOKO Door `620A` conservan `door` y `door_open`. La primera lectura váli
 
 En todos los reportes BLE, `date` es la hora de armado del JSON. Con MQTT desconectado se guarda el JSON en Flash mediante la ruta existente. El motor de eventos recibe `battery_mv` (en **mV**, protegida ante ausencia de dato en tramas como `0x50`) al cerrar el escaneo y en transiciones de puerta.
 
-**Batería BLE (`V08.00.00` — cambio de contrato respecto a `V07.xx`):** la Lily publica únicamente `battery_mv` con los mV originales del anuncio (en `620A` con rango de sanidad `1000..15000 mV`). El cálculo de porcentaje y la selección de química/pilas se realizan en la plataforma. Se retiraron los campos JSON `% bat` y `battery_valid`, omitiéndose `battery_mv` cuando vale `0` o `0xFFFF` (H4 `0x50` no hereda batería).
+**Batería BLE (`V08.00.00`) y payload compacto (`V09.00.00`):** la Lily publica únicamente `battery_mv` con los mV originales del anuncio (en `620A` con rango de sanidad `1000..15000 mV`). El cálculo de porcentaje y la selección de química/pilas se realizan en la plataforma. Se retiraron los campos JSON `% bat` y `battery_valid` (`V08.00.00`) y **`rawHex` fue eliminado definitivamente** en `V09.00.00` para reducir consumo de datos celulares, omitiéndose `battery_mv` cuando vale `0` o `0xFFFF` (H4 `0x50` no hereda batería).
 
 La fuente `BLE_BAT` en `MotorEventos` evalúa **milivoltios (`mV`)** (ej. `< 2500`). Si un sensor aún no reportó una trama con `battery_mv` válido (`hasBat == false`), la regla no se evalúa para evitar falsas alarmas con `0`. Ver [Batería BLE](../PRD.md#431-batería-ble-tensión-original-para-cálculo-en-plataforma).
 
@@ -220,13 +220,13 @@ El timeout RX sigue en 200 ms (con vaciado previo de bytes residuales antes de t
 
 ## 9. Motor de Eventos Programable (Micro-PLC)
 
-El equipo dispone de un motor interno de **4 reglas determinísticas** (`EV0` a `EV3`), evaluadas cada 100 ms en segundo plano. Cada regla implementa un bloque de control tipo PLC con temporizador de confirmación continua (**TON - Timer On-Delay**), accionamiento de hardware y emisión inmediata de alertas MQTT en el subtópico `DVL/LILY-GO/<id>/EVENTOS`.
+El equipo dispone de un motor interno de **20 reglas determinísticas** (`EV0` a `EV19`, ampliado en `V09.00.00` con almacenamiento compacto binario en NVS y migración automática desde `V08.xx`), evaluadas cada 100 ms en segundo plano. Cada regla implementa un bloque de control tipo PLC con temporizador de confirmación continua (**TON - Timer On-Delay**), accionamiento de hardware y emisión inmediata de alertas MQTT en el subtópico `DVL/LILY-GO/<id>/EVENTOS`.
 
 ### Formato de Configuración (`DVL+SEVT`)
 ```text
 DVL+SEVT=<id>,<en>,<fuente>,<operador>,<umbral>,<ton_seg>,<accion>,<modo>
 ```
-* **`<id>`:** Identificador de la regla (`0` a `3`).
+* **`<id>`:** Identificador de la regla (`0` a `19`).
 * **`<en>`:** Habilitación (`1` = Activa, `0` = Inactiva). Para borrar/apagar una regla basta con `DVL+SEVT=<id>,0`.
 * **`<fuente>`:** Variable monitoreada por la regla:
   * **Alimentación y Analógicos:**
@@ -271,12 +271,14 @@ DVL+SEVT=<id>,<en>,<fuente>,<operador>,<umbral>,<ton_seg>,<accion>,<modo>
 
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
-| `DVL+SEVT=<id>,<en>,<src>,<op>,<th>,<ton>,<act>,<trg>` | Programa y persiste en Flash NVM una de las 4 reglas del motor de eventos (o `DVL+SEVT=<id>,0` para deshabilitar). | `DVL+SEVT=0,1,VPRIN,<,11.5,30,MQTT,ONESHOT` | `>> EVENTO EV0 CONFIGURADO OK` |
-| `DVL+QEVT=<id>` | Consulta la configuración completa de la regla `<id>` (`0` a `3`). | `DVL+QEVT=0` | `EV0=1,VPRIN,<,11.50,30,MQTT,ONESHOT` |
+| `DVL+SEVT=<id>,<en>,<src>,<op>,<th>,<ton>,<act>,<trg>` | Programa y persiste en Flash NVS (formato binario compacto) una de las 20 reglas del motor de eventos (`0` a `19`, o `DVL+SEVT=<id>,0` para deshabilitar). | `DVL+SEVT=0,1,VPRIN,<,11.5,30,MQTT,ONESHOT` | `>> EVENTO EV0 CONFIGURADO OK` |
+| `DVL+QEVT=<id>` | Consulta la configuración completa de la regla `<id>` (`0` a `19`). | `DVL+QEVT=0` | `EV0=1,VPRIN,<,11.50,30,MQTT,ONESHOT` |
 | `DVL+SDT=<id>,<fecha_hora\|0>[,<tz>]` | Configura y persiste en Flash NVM el disparador de fecha y hora `<id>` (`0` a `3`), aceptando fecha completa (`YYYY-MM-DD HH:MM:SS`), hora diaria (`HH:MM:SS`), comodines (`*`), franja horaria opcional `,<tz>` (`-12`..`+14`, default `0` = UTC) o `0` para desactivar. | `DVL+SDT=0,09:00:00,-3`<br>`DVL+SDT=1,2026-11-20 08:30:00` | `>> DISPARADOR DT0 CONFIGURADO OK (DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0))` |
 | `DVL+QDT=<id>` | Consulta la programación, franja horaria y estado actual (`0` o `1`) del disparador horario `<id>` (`0` a `3`). | `DVL+QDT=0` | `DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0)` |
 | `DVL+QDT` | Lista la hora actual del reloj interno (`RTC` en UTC) y la programación de los 4 índices (`DT0` a `DT3`). | `DVL+QDT` | `RTC=2026-11-18 14:00:00 UTC`<br>`DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0)`... |
-| `DVL+EVT_STATUS` | Imprime por consola serial el estado en tiempo real de las 4 reglas (`EV0`..`EV3`) y de los 4 disparadores de fecha/hora (`DT0`..`DT3`). | `DVL+EVT_STATUS` | *(Ver bloque de ejemplo debajo)* |
+| `DVL+EVT_STATUS` | Devuelve en formato compacto (protegido para el límite MQTT de `2048 B`) las reglas habilitadas, el resumen `Habilitados/Deshabilitados` sobre `20` y los 4 disparadores (`DT0`..`DT3`). | `DVL+EVT_STATUS` | *(Ver bloque de ejemplo debajo)* |
+| `DVL+EVT_STATUS=<id>` | Devuelve el estado detallado de un evento puntual (`0` a `19`). | `DVL+EVT_STATUS=12` | `=== ESTADO EVENTO EV12 ===`... |
+| `DVL+EVT_STATUS=<ini>-<fin>` | Devuelve el estado paginado de un rango de hasta 10 eventos (ej. `0-9` o `10-19`). | `DVL+EVT_STATUS=10-19` | `=== ESTADO EVENTOS EV10..EV19 ===`... |
 
 ### Ejemplos Prácticos de Automatización
 
@@ -300,16 +302,15 @@ DVL+SEVT=<id>,<en>,<fuente>,<operador>,<umbral>,<ton_seg>,<accion>,<modo>
 
 ### Ejemplo de salida del comando `DVL+EVT_STATUS`
 ```text
-========== ESTADO MOTOR DE EVENTOS (PLC) ==========
-EV0: HABILITADO | VPRIN (act=12.20) < 11.50 -> NO CUMPLE | TON: 0/30s | Disparado: NO
-EV1: HABILITADO | BLE_DOOR:F074BFF03C91 (act=1.00) == 1.00 -> CUMPLE | TON: 5/5s | Disparado: SI | Out GPIO15=1 (PULSO ACTIVO)
-EV2: HABILITADO | DT0 (act=0.00) == 1.00 -> NO CUMPLE | TON: 0/0s | Disparado: NO | Out GPIO15=0
-EV3: DESHABILITADO
----------- DISPARADORES FECHA/HORA (DT) -----------
+=== ESTADO MOTOR DE EVENTOS (PLC) ===
+EV0:ON VPRIN(12.20)<11.50 NO TON:0/30s DISP:NO
+EV1:ON BLE_DOOR:F074BFF03C91(1.00)==1.00 OK TON:5/5s DISP:SI GPIO15=1(P)
+EV2:ON DT0(0.00)==1.00 NO TON:0/0s DISP:NO GPIO15=0
+Habilitados: 3/20 | Deshabilitados: 17/20
+--- DISPARADORES FECHA/HORA (DT) ---
 RTC=2026-11-18 14:22:10 UTC
 DT0=*-*-* 09:00:00 (UTC-3, ESTADO=0)
 DT1=2026-11-20 14:30:00 (UTC, ESTADO=0)
 DT2=DESHABILITADO
 DT3=DESHABILITADO
-===================================================
 ```

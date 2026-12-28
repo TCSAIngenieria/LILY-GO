@@ -18,6 +18,7 @@ static bool ntpSucceeded = false;
 static unsigned long ntpStarted = 0;
 static unsigned long ntpLastAttempt = 0;
 static unsigned long ntpLastSuccess = 0;
+static uint8_t ntpConsecutiveFails = 0;
 
 void clockTimeNotice(const String &line) {
   if (line.startsWith("*PSUTTZ:")) {
@@ -32,6 +33,18 @@ void clockTimeNotice(const String &line) {
 void clockModemReset() {
   ntpPending = false;
   ntpResultLine = "";
+  ntpConsecutiveFails = 0;
+  ntpAttempted = false;
+}
+
+static unsigned long getNtpRetryIntervalMs() {
+  bool hasFallbackClock = clockHasSync &&
+                          (millis() - clockLastSyncMs < CLOCK_PRIORITY_TTL_MS);
+  if (ntpConsecutiveFails <= 1) return 60000UL;   // 60 s (recuperacion rapida inicial)
+  if (hasFallbackClock) return 3600000UL;         // 60 min (ya hay hora UTC por RED/GPS)
+  if (ntpConsecutiveFails == 2) return 300000UL;  // 5 min
+  if (ntpConsecutiveFails == 3) return 900000UL;  // 15 min
+  return 3600000UL;                               // 60 min
 }
 
 static bool leapYear(int year) {
@@ -176,19 +189,26 @@ void serviceClockFromModem(TinyGsm &modem, bool dataConnected) {
                        CLOCK_NTP, ntpResultReceived)) {
         ntpSucceeded = true;
         ntpLastSuccess = millis();
+        ntpConsecutiveFails = 0;
       } else {
-        DVL_PRINTLN("[NTP] Sin hora UTC valida: " + line);
+        if (ntpConsecutiveFails < 255) ntpConsecutiveFails++;
+        DVL_PRINTF("[NTP] Sin hora UTC valida: %s (fallo #%u, proximo reintento en %lu s)\n",
+                   line.c_str(), (unsigned)ntpConsecutiveFails,
+                   getNtpRetryIntervalMs() / 1000UL);
       }
     }
   }
 
   if (ntpPending && millis() - ntpStarted >= 45000UL) {
     ntpPending = false;
-    DVL_PRINTLN("[NTP] Sin respuesta final; se reintentara.");
+    if (ntpConsecutiveFails < 255) ntpConsecutiveFails++;
+    DVL_PRINTF("[NTP] Sin respuesta final (fallo #%u, proximo reintento en %lu s).\n",
+               (unsigned)ntpConsecutiveFails,
+               getNtpRetryIntervalMs() / 1000UL);
   }
   if (!dataConnected || ntpPending) return;
 
-  const unsigned long retryInterval = 60000UL;
+  const unsigned long retryInterval = getNtpRetryIntervalMs();
   const unsigned long successInterval = 8UL * 60UL * 60UL * 1000UL;
   if (ntpSucceeded && millis() - ntpLastSuccess < successInterval) return;
   if (ntpAttempted && millis() - ntpLastAttempt < retryInterval) return;
@@ -198,7 +218,10 @@ void serviceClockFromModem(TinyGsm &modem, bool dataConnected) {
   // Modo 1 entrega la hora UTC en +CNTP sin cambiar el reloj local +CCLK.
   modem.sendAT("+CNTP=\"pool.ntp.org\",0,1,1");
   if (modem.waitResponse(3000L) != 1) {
-    DVL_PRINTLN("[NTP] No se pudo configurar el servidor UTC.");
+    if (ntpConsecutiveFails < 255) ntpConsecutiveFails++;
+    DVL_PRINTF("[NTP] No se pudo configurar el servidor UTC (fallo #%u, proximo reintento en %lu s).\n",
+               (unsigned)ntpConsecutiveFails,
+               getNtpRetryIntervalMs() / 1000UL);
     return;
   }
   ntpResultLine = "";
@@ -207,7 +230,10 @@ void serviceClockFromModem(TinyGsm &modem, bool dataConnected) {
   modem.sendAT("+CNTP");
   if (modem.waitResponse(3000L) != 1) {
     ntpPending = false;
-    DVL_PRINTLN("[NTP] El modem rechazo la solicitud.");
+    if (ntpConsecutiveFails < 255) ntpConsecutiveFails++;
+    DVL_PRINTF("[NTP] El modem rechazo la solicitud (fallo #%u, proximo reintento en %lu s).\n",
+               (unsigned)ntpConsecutiveFails,
+               getNtpRetryIntervalMs() / 1000UL);
     return;
   }
   DVL_PRINTLN("[NTP] Solicitud enviada; esperando resultado final +CNTP.");

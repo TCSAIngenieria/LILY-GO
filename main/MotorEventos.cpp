@@ -25,7 +25,7 @@ extern String valorStr;          // Última lectura del sensor DS18B20
 extern String sensorValues[16];   // Canales S0..S15 de la placa expansora serial
 
 // Estructura y tabla en RAM para almacenar lecturas de múltiples balizas BLE MOKO
-#define MAX_BLE_DEVICES 16
+#define MAX_BLE_DEVICES 32
 
 struct CachedBleDevice {
   char mac[13];
@@ -275,54 +275,165 @@ String eventTriggerToString(EventTriggerMode trig, uint32_t repeatSec) {
   return "ONESHOT";
 }
 
+struct EventRuleStorageV1 {
+  uint8_t  magic;
+  uint8_t  version;
+  uint8_t  enabled;
+  uint8_t  source;
+  char     bleMac[13];
+  uint8_t  op;
+  uint8_t  actionType;
+  uint8_t  outPin;
+  uint8_t  triggerMode;
+  uint8_t  reserved[3];
+  float    threshold;
+  uint32_t tonSeconds;
+  uint32_t pulseSeconds;
+  uint32_t repeatSeconds;
+};
+static_assert(sizeof(EventRuleStorageV1) == 40, "EventRuleStorageV1 debe medir 40 bytes");
+static const uint8_t EVT_STORAGE_MAGIC = 0xA5;
+static const uint8_t EVT_STORAGE_VERSION = 1;
+
+static void resetEventRuleRuntime(EventRule &r) {
+  r.conditionStartTime = 0;
+  r.conditionMet       = false;
+  r.eventFired         = false;
+  r.lastFiredTime      = 0;
+  r.pulseStartTime     = 0;
+  r.pulseActive        = false;
+}
+
+static void packEventRule(const EventRule &r, EventRuleStorageV1 &out) {
+  memset(&out, 0, sizeof(out));
+  out.magic         = EVT_STORAGE_MAGIC;
+  out.version       = EVT_STORAGE_VERSION;
+  out.enabled       = r.enabled ? 1 : 0;
+  out.source        = (uint8_t)r.source;
+  strncpy(out.bleMac, r.bleMac, 12);
+  out.bleMac[12]    = '\0';
+  out.op            = (uint8_t)r.op;
+  out.actionType    = (uint8_t)r.actionType;
+  out.outPin        = r.outPin;
+  out.triggerMode   = (uint8_t)r.triggerMode;
+  out.threshold     = r.threshold;
+  out.tonSeconds    = r.tonSeconds;
+  out.pulseSeconds  = r.pulseSeconds;
+  out.repeatSeconds = r.repeatSeconds;
+}
+
+static void unpackEventRule(const EventRuleStorageV1 &in, EventRule &r) {
+  memset(&r, 0, sizeof(EventRule));
+  r.enabled       = (in.enabled != 0);
+  r.source        = (in.source <= EVT_SRC_DT3) ? (EventSource)in.source : EVT_SRC_NONE;
+  strncpy(r.bleMac, in.bleMac, 12);
+  r.bleMac[12]    = '\0';
+  r.op            = (in.op <= EVT_OP_NEQ) ? (EventOperator)in.op : EVT_OP_NONE;
+  r.actionType    = (in.actionType <= EVT_ACT_RESTART) ? (EventActionType)in.actionType : EVT_ACT_MQTT;
+  r.outPin        = in.outPin;
+  r.triggerMode   = (in.triggerMode <= EVT_TRIG_REPEAT) ? (EventTriggerMode)in.triggerMode : EVT_TRIG_ONESHOT;
+  r.threshold     = in.threshold;
+  r.tonSeconds    = in.tonSeconds;
+  r.pulseSeconds  = in.pulseSeconds;
+  r.repeatSeconds = (in.repeatSeconds > 0) ? in.repeatSeconds : 60;
+  resetEventRuleRuntime(r);
+}
+
 static void guardarEventoNVS(int id) {
   if (id < 0 || id >= MAX_EVENTOS) return;
-  prefEventos.begin("eventos", false);
-  String p = "e_" + String(id) + "_";
-  prefEventos.putBool((p + "en").c_str(),  eventRules[id].enabled);
-  prefEventos.putInt((p + "src").c_str(),  (int)eventRules[id].source);
-  prefEventos.putString((p + "mac").c_str(), eventRules[id].bleMac);
-  prefEventos.putInt((p + "op").c_str(),   (int)eventRules[id].op);
-  prefEventos.putFloat((p + "th").c_str(), eventRules[id].threshold);
-  prefEventos.putUInt((p + "ton").c_str(), eventRules[id].tonSeconds);
-  prefEventos.putInt((p + "act").c_str(),  (int)eventRules[id].actionType);
-  prefEventos.putUChar((p + "pin").c_str(),eventRules[id].outPin);
-  prefEventos.putUInt((p + "pls").c_str(), eventRules[id].pulseSeconds);
-  prefEventos.putInt((p + "trg").c_str(),  (int)eventRules[id].triggerMode);
-  prefEventos.putUInt((p + "rep").c_str(), eventRules[id].repeatSeconds);
-  prefEventos.end();
+  EventRuleStorageV1 blob;
+  packEventRule(eventRules[id], blob);
+  if (prefEventos.begin("eventos", false)) {
+    String key = "ev_" + String(id);
+    size_t written = prefEventos.putBytes(key.c_str(), &blob, sizeof(blob));
+    prefEventos.end();
+    if (written != sizeof(blob)) {
+      DVL_PRINTF("[EVENTOS] ERROR: No se pudo guardar EV%d en NVS.\n", id);
+    }
+  }
 }
 
 static void cargarEventosNVS() {
-  prefEventos.begin("eventos", true);
-  for (int i = 0; i < MAX_EVENTOS; i++) {
-    String p = "e_" + String(i) + "_";
-    eventRules[i].enabled      = prefEventos.getBool((p + "en").c_str(), false);
-    eventRules[i].source       = (EventSource)prefEventos.getInt((p + "src").c_str(), (int)EVT_SRC_NONE);
-    String mac = prefEventos.getString((p + "mac").c_str(), "");
-    memset(eventRules[i].bleMac, 0, sizeof(eventRules[i].bleMac));
-    if (mac.length() > 0) {
-      strncpy(eventRules[i].bleMac, mac.c_str(), 12);
-      eventRules[i].bleMac[12] = '\0';
-    }
-    eventRules[i].op           = (EventOperator)prefEventos.getInt((p + "op").c_str(), (int)EVT_OP_NONE);
-    eventRules[i].threshold    = prefEventos.getFloat((p + "th").c_str(), 0.0f);
-    eventRules[i].tonSeconds   = prefEventos.getUInt((p + "ton").c_str(), 0);
-    eventRules[i].actionType   = (EventActionType)prefEventos.getInt((p + "act").c_str(), (int)EVT_ACT_MQTT);
-    eventRules[i].outPin       = prefEventos.getUChar((p + "pin").c_str(), 0);
-    eventRules[i].pulseSeconds = prefEventos.getUInt((p + "pls").c_str(), 0);
-    eventRules[i].triggerMode  = (EventTriggerMode)prefEventos.getInt((p + "trg").c_str(), (int)EVT_TRIG_ONESHOT);
-    eventRules[i].repeatSeconds= prefEventos.getUInt((p + "rep").c_str(), 60);
+  bool migratedLegacy[4] = {false, false, false, false};
+  bool anyMigrated = false;
 
-    // Reiniciar variables dinámicas de ejecución
-    eventRules[i].conditionStartTime = 0;
-    eventRules[i].conditionMet       = false;
-    eventRules[i].eventFired         = false;
-    eventRules[i].lastFiredTime      = 0;
-    eventRules[i].pulseStartTime     = 0;
-    eventRules[i].pulseActive        = false;
+  for (int i = 0; i < MAX_EVENTOS; i++) {
+    memset(&eventRules[i], 0, sizeof(EventRule));
+    eventRules[i].source        = EVT_SRC_NONE;
+    eventRules[i].op            = EVT_OP_NONE;
+    eventRules[i].actionType    = EVT_ACT_MQTT;
+    eventRules[i].triggerMode   = EVT_TRIG_ONESHOT;
+    eventRules[i].repeatSeconds = 60;
+    resetEventRuleRuntime(eventRules[i]);
+  }
+
+  if (!prefEventos.begin("eventos", true)) {
+    return;
+  }
+
+  for (int i = 0; i < MAX_EVENTOS; i++) {
+    String key = "ev_" + String(i);
+    if (prefEventos.isKey(key.c_str())) {
+      EventRuleStorageV1 blob;
+      size_t len = prefEventos.getBytesLength(key.c_str());
+      if (len == sizeof(blob) &&
+          prefEventos.getBytes(key.c_str(), &blob, sizeof(blob)) == sizeof(blob) &&
+          blob.magic == EVT_STORAGE_MAGIC &&
+          blob.version == EVT_STORAGE_VERSION) {
+        unpackEventRule(blob, eventRules[i]);
+      }
+      continue;
+    }
+
+    // Migracion retrocompatible unica desde el esquema legacy e_0_* .. e_3_*
+    if (i < 4) {
+      String p = "e_" + String(i) + "_";
+      if (prefEventos.isKey((p + "en").c_str())) {
+        eventRules[i].enabled       = prefEventos.getBool((p + "en").c_str(), false);
+        eventRules[i].source        = (EventSource)prefEventos.getInt((p + "src").c_str(), (int)EVT_SRC_NONE);
+        String mac = prefEventos.getString((p + "mac").c_str(), "");
+        memset(eventRules[i].bleMac, 0, sizeof(eventRules[i].bleMac));
+        if (mac.length() > 0) {
+          strncpy(eventRules[i].bleMac, mac.c_str(), 12);
+          eventRules[i].bleMac[12] = '\0';
+        }
+        eventRules[i].op            = (EventOperator)prefEventos.getInt((p + "op").c_str(), (int)EVT_OP_NONE);
+        eventRules[i].threshold     = prefEventos.getFloat((p + "th").c_str(), 0.0f);
+        eventRules[i].tonSeconds    = prefEventos.getUInt((p + "ton").c_str(), 0);
+        eventRules[i].actionType    = (EventActionType)prefEventos.getInt((p + "act").c_str(), (int)EVT_ACT_MQTT);
+        eventRules[i].outPin        = prefEventos.getUChar((p + "pin").c_str(), 0);
+        eventRules[i].pulseSeconds  = prefEventos.getUInt((p + "pls").c_str(), 0);
+        eventRules[i].triggerMode   = (EventTriggerMode)prefEventos.getInt((p + "trg").c_str(), (int)EVT_TRIG_ONESHOT);
+        eventRules[i].repeatSeconds = prefEventos.getUInt((p + "rep").c_str(), 60);
+        if (eventRules[i].repeatSeconds == 0) eventRules[i].repeatSeconds = 60;
+        resetEventRuleRuntime(eventRules[i]);
+        migratedLegacy[i] = true;
+        anyMigrated = true;
+      }
+    }
   }
   prefEventos.end();
+
+  if (anyMigrated && prefEventos.begin("eventos", false)) {
+    const char *legacySuffixes[] = {"en", "src", "mac", "op", "th", "ton", "act", "pin", "pls", "trg", "rep"};
+    for (int i = 0; i < 4; i++) {
+      if (!migratedLegacy[i]) continue;
+      EventRuleStorageV1 blob;
+      packEventRule(eventRules[i], blob);
+      String newKey = "ev_" + String(i);
+      if (prefEventos.putBytes(newKey.c_str(), &blob, sizeof(blob)) == sizeof(blob)) {
+        String p = "e_" + String(i) + "_";
+        for (size_t k = 0; k < sizeof(legacySuffixes) / sizeof(legacySuffixes[0]); k++) {
+          String oldKey = p + legacySuffixes[k];
+          if (prefEventos.isKey(oldKey.c_str())) {
+            prefEventos.remove(oldKey.c_str());
+          }
+        }
+        DVL_PRINTF("[EVENTOS] EV%d migrado a formato compacto NVS.\n", i);
+      }
+    }
+    prefEventos.end();
+  }
 }
 
 static void guardarDisparadorFechaHoraNVS(int id) {
@@ -1012,7 +1123,7 @@ bool configurarEvento(int id, const String &paramStr, String &err) {
 
 String obtenerConfiguracionEvento(int id) {
   if (id < 0 || id >= MAX_EVENTOS) {
-    return "[ERR] ID invalido (0-3)";
+    return "[ERR] ID invalido (0-" + String(MAX_EVENTOS - 1) + ")";
   }
   EventRule &r = eventRules[id];
   if (!r.enabled) {
@@ -1029,38 +1140,91 @@ String obtenerConfiguracionEvento(int id) {
          eventTriggerToString(r.triggerMode, r.repeatSeconds);
 }
 
-String obtenerEstadoEventos(float vPrin, float vBack, float adc0, float adc1) {
+static String formatearLineaEstadoEvento(int id, float vPrin, float vBack, float adc0, float adc1, bool detallado) {
+  EventRule &r = eventRules[id];
+  if (!r.enabled) {
+    return "EV" + String(id) + ":OFF\n";
+  }
+
   unsigned long now = millis();
-  String out = "========== ESTADO MOTOR DE EVENTOS (PLC) ==========\n";
+  float valActual = obtenerValorFuente(r.source, vPrin, vBack, adc0, adc1, r.bleMac);
+  bool cumple = evaluarCondicion(valActual, r.op, r.threshold);
+  unsigned long segsTON = r.conditionMet ? (now - r.conditionStartTime) / 1000UL : 0;
+
+  String line = "EV" + String(id) + (detallado ? ": HABILITADO | " : ":ON ");
+  line += eventSourceToString(r.source, r.bleMac) + "(" + String(valActual, 2) + ")" +
+          eventOpToString(r.op) + String(r.threshold, 2) +
+          (detallado ? " -> " : " ") + (cumple ? "OK" : "NO");
+  line += " TON:" + String(segsTON) + "/" + String(r.tonSeconds) + "s";
+  line += " DISP:" + String(r.eventFired ? "SI" : "NO");
+  if (r.outPin > 0) {
+    line += " GPIO" + String(r.outPin) + "=" + String(digitalRead(r.outPin));
+    if (r.pulseActive) line += "(P)";
+  }
+  if (detallado) {
+    line += " | ACT:" + eventActionToString(r.actionType, r.outPin, r.pulseSeconds);
+    line += " | TRG:" + eventTriggerToString(r.triggerMode, r.repeatSeconds);
+  }
+  line += "\n";
+  return line;
+}
+
+String obtenerEstadoEventoIndividual(int id, float vPrin, float vBack, float adc0, float adc1) {
+  if (id < 0 || id >= MAX_EVENTOS) {
+    return "[ERR] ID invalido (0-" + String(MAX_EVENTOS - 1) + ")";
+  }
+  String out = "=== ESTADO EVENTO EV" + String(id) + " ===\n";
+  out += formatearLineaEstadoEvento(id, vPrin, vBack, adc0, adc1, true);
+  if (!eventRules[id].enabled) {
+    out.replace(":OFF\n", ": DESHABILITADO\n");
+  }
+  return out;
+}
+
+String obtenerEstadoEventosRango(int startId, int endId, float vPrin, float vBack, float adc0, float adc1) {
+  if (startId < 0 || endId >= MAX_EVENTOS || startId > endId || (endId - startId + 1) > 10) {
+    return "[ERR] Rango invalido (0-" + String(MAX_EVENTOS - 1) + ", max 10 por consulta)";
+  }
+  String out = "=== ESTADO EVENTOS EV" + String(startId) + "..EV" + String(endId) + " ===\n";
+  for (int i = startId; i <= endId; i++) {
+    String line = formatearLineaEstadoEvento(i, vPrin, vBack, adc0, adc1, false);
+    if (out.length() + line.length() > 1750) {
+      out += "... truncado por limite MQTT\n";
+      break;
+    }
+    out += line;
+  }
+  return out;
+}
+
+String obtenerEstadoEventos(float vPrin, float vBack, float adc0, float adc1) {
+  String out = "=== ESTADO MOTOR DE EVENTOS (PLC) ===\n";
+  int habilitados = 0;
+  int deshabilitados = 0;
+  bool truncado = false;
+
   for (int i = 0; i < MAX_EVENTOS; i++) {
-    EventRule &r = eventRules[i];
-    out += "EV" + String(i) + ": ";
-    if (!r.enabled) {
-      out += "DESHABILITADO\n";
+    if (!eventRules[i].enabled) {
+      deshabilitados++;
       continue;
     }
+    habilitados++;
+    if (truncado) continue;
 
-    float valActual = obtenerValorFuente(r.source, vPrin, vBack, adc0, adc1, r.bleMac);
-    bool cumple = evaluarCondicion(valActual, r.op, r.threshold);
-    unsigned long segsTON = 0;
-    if (r.conditionMet) {
-      segsTON = (now - r.conditionStartTime) / 1000UL;
+    String line = formatearLineaEstadoEvento(i, vPrin, vBack, adc0, adc1, false);
+    if (out.length() + line.length() > 1450) {
+      truncado = true;
+      continue;
     }
-
-    out += (r.enabled ? "HABILITADO | " : "OFF | ");
-    out += eventSourceToString(r.source, r.bleMac) + " (act=" + String(valActual, 2) + ") " +
-           eventOpToString(r.op) + " " + String(r.threshold, 2) + " -> ";
-    out += (cumple ? "CUMPLE" : "NO CUMPLE");
-    out += " | TON: " + String(segsTON) + "/" + String(r.tonSeconds) + "s";
-    out += " | Disparado: " + String(r.eventFired ? "SI" : "NO");
-    if (r.outPin > 0) {
-      out += " | Out GPIO" + String(r.outPin) + "=" + String(digitalRead(r.outPin));
-      if (r.pulseActive) out += " (PULSO ACTIVO)";
-    }
-    out += "\n";
+    out += line;
   }
-  out += "---------- DISPARADORES FECHA/HORA (DT) -----------\n";
-  out += obtenerTodosDisparadoresFechaHora() + "\n";
-  out += "===================================================";
+
+  if (truncado) {
+    out += "... truncado, use DVL+EVT_STATUS=0-9 / 10-19\n";
+  }
+  out += "Habilitados: " + String(habilitados) + "/" + String(MAX_EVENTOS) +
+         " | Deshabilitados: " + String(deshabilitados) + "/" + String(MAX_EVENTOS) + "\n";
+  out += "--- DISPARADORES FECHA/HORA (DT) ---\n";
+  out += obtenerTodosDisparadoresFechaHora();
   return out;
 }

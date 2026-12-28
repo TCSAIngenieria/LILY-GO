@@ -26,7 +26,7 @@ Este documento detalla todos los comandos disponibles en el sistema, su sintaxis
 | `DVL+SFINI=<marker>` | Establece el marcador de inicio de la trama de datos. | `DVL+SFINI=DATA,` |
 | `DVL+SFFIN=<marker>` | Establece el marcador de fin de la trama de datos. | `DVL+SFFIN=\r` |
 | `DVL+SPARSE=<char>` | Establece el carácter separador de campos en la trama. | `DVL+SPARSE=;` |
-| `DVL+STIME=<seg>` | Establece el intervalo de publicación de datos (en segundos). | `DVL+STIME=60` |
+| `DVL+STIME=<seg>` | Establece el intervalo de publicación de datos en segundos (por defecto de fábrica `300` desde V09.00.00). | `DVL+STIME=300` |
 | `DVL+SKA=<seg>` | Establece el intervalo de publicación de la trama Keep Alive en segundos (por defecto `900`). | `DVL+SKA=900` |
 | `DVL+SWIFI=<ssid>,<password>` | Configura y guarda en Flash las credenciales WiFi (respeta mayúsculas/minúsculas). Password vacío para red abierta; `DVL+SWIFI=,` borra credenciales. | `DVL+SWIFI=MiRed,Clave1234` |
 
@@ -42,7 +42,7 @@ Este documento detalla todos los comandos disponibles en el sistema, su sintaxis
 
 BLE V08.00.00: ventanas de 5 s con pausa de 300 ms, escucha 40/100 ms (~40% duty cycle) para coexistencia WiFi, pausa automática durante FOTA WiFi, `setMaxResults(64)` y cierre seguro sin `stop()` concurrente. La primera lectura válida tras habilitar BLE se publica al instante y las siguientes cada `DVL+STIME` (sin repetir períodos vacíos). Puerta EA01/620A: primera lectura solo referencia; cambios posteriores publican de inmediato, alimentan `MotorEventos` sin demora y evitan duplicar en el mismo tick de `STIME`. `EN_BLE=0` limpia pendientes y referencias. Filtro `MK` solo para tramas válidas (`620A`/`EA01`/`FEAB`); H4 mantiene sus 4 subtópicos.
 
-Batería BLE V08.00.00 (cambio MAJOR respecto a V07.xx): la Lily publica únicamente `battery_mv` en mV (en `620A` con rango `1000..15000 mV`), retirando `% bat` y `battery_valid`. `BLE_BAT` en `MotorEventos` pasa a expresarse en **mV** (ej. `< 2500`) y no evalúa reglas hasta recibir una trama con tensión válida.
+Batería BLE V08.00.00 / Payload compacto V09.00.00 (cambios MAJOR): la Lily publica únicamente `battery_mv` en mV (en `620A` con rango `1000..15000 mV`), retirando `% bat` y `battery_valid` (`V08.00.00`), y eliminando definitivamente `rawHex` (`V09.00.00`). `BLE_BAT` en `MotorEventos` pasa a expresarse en **mV** (ej. `< 2500`) y no evalúa reglas hasta recibir una trama con tensión válida.
 
 ### Actualización FOTA
 
@@ -203,11 +203,11 @@ Cualquier comando que comience con `EXP+` será retransmitido tal cual al puerto
 
 ## 6. Motor de Eventos (Micro-PLC) y Disparadores Fecha/Hora
 
-Permite programar hasta **4 reglas determinísticas** (`EV0`..`EV3`, evaluadas cada 100 ms con temporizador TON persistido en NVS) y **4 disparadores por fecha y hora** (`DT0`..`DT3`). Las alertas se publican de inmediato en `DVL/LILY-GO/<ID_EQUIPO>/EVENTOS` (o en Flash si no hay enlace MQTT).
+Permite programar hasta **20 reglas determinísticas** (`EV0`..`EV19`, evaluadas cada 100 ms con temporizador TON en almacenamiento binario compacto NVS y migración automática desde `EV0..EV3` legacy) y **4 disparadores por fecha y hora** (`DT0`..`DT3`). Las alertas se publican de inmediato en `DVL/LILY-GO/<ID_EQUIPO>/EVENTOS` (o en Flash si no hay enlace MQTT).
 
 ### Configurar Regla de Evento (`DVL+SEVT`)
 - **Sintaxis:** `DVL+SEVT=<id>,<en>,<src>,<op>,<th>,<ton>,<act>,<trg>` (o `DVL+SEVT=<id>,0` para deshabilitar).
-  - `<id>`: Regla `0..3`.
+  - `<id>`: Regla `0..19`.
   - `<en>`: `1` (activa) o `0` (inactiva).
   - `<src>` (fuentes soportadas):
     - Alimentación y Analógicos: `VPRIN`, `VBACK`, `ADC0`, `ADC1`.
@@ -227,8 +227,10 @@ Permite programar hasta **4 reglas determinísticas** (`EV0`..`EV3`, evaluadas c
   - `DVL+SEVT=2,1,DT0,==,1,0,OUT:15:PULSE:20,ONESHOT`
 
 ### Consultas y Estado del Motor
-- `DVL+QEVT=<0..3>`: Devuelve la regla configurada (`EV<id>=...`).
-- `DVL+EVT_STATUS`: Imprime el estado en vivo de `EV0..EV3`, lecturas actuales, progreso TON, salidas y bloque `DT0..DT3`.
+- `DVL+QEVT=<0..19>`: Devuelve la regla configurada (`EV<id>=...`).
+- `DVL+EVT_STATUS`: Resumen compacto protegido para el límite MQTT (`2048 B`) con las reglas habilitadas, conteo `Habilitados/Deshabilitados` sobre `20` y bloque `DT0..DT3`.
+- `DVL+EVT_STATUS=<0..19>`: Estado detallado de un evento individual.
+- `DVL+EVT_STATUS=<ini>-<fin>`: Estado paginado de hasta 10 eventos por consulta (ej. `0-9` o `10-19`).
 
 ### Configurar y Consultar Disparadores Fecha/Hora (`DVL+SDT` / `DVL+QDT`)
 - **Sintaxis:** `DVL+SDT=<0..3>,<fecha_hora|0>[,<tz>]`

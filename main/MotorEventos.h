@@ -3,7 +3,7 @@
 
 #include <Arduino.h>
 
-#define MAX_EVENTOS 4
+#define MAX_EVENTOS 20
 #define MAX_DT_TRIGGERS 4
 
 #define PIN_EVT_DI1 13
@@ -127,6 +127,8 @@ String obtenerTodosDisparadoresFechaHora();
 bool configurarEvento(int id, const String &paramStr, String &err);
 String obtenerConfiguracionEvento(int id);
 String obtenerEstadoEventos(float vPrin, float vBack, float adc0, float adc1);
+String obtenerEstadoEventoIndividual(int id, float vPrin, float vBack, float adc0, float adc1);
+String obtenerEstadoEventosRango(int startId, int endId, float vPrin, float vBack, float adc0, float adc1);
 
 // Utilidades de conversión texto <-> enumeradores
 String eventSourceToString(EventSource src, const char *bleMac = nullptr);

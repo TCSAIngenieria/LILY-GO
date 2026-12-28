@@ -15,7 +15,7 @@ String apn = "igprs.claro.com.ar";
 extern String ident;
 
 String spublishInterval;
-unsigned long publishInterval = 60;
+unsigned long publishInterval = 300;
 String skeepAliveInterval;
 unsigned long keepAliveInterval = 900;
 
@@ -31,7 +31,7 @@ void lectura_flash() {
 
   ultimaLat = leer_de_flash("lat");
   ultimaLon = leer_de_flash("lon");
-  spublishInterval = leer_de_flash("time");
+  spublishInterval = leer_de_flash("time", "300");
   skeepAliveInterval = leer_de_flash("ka_time", "900");
   apn = leer_de_flash("apn", "igprs.claro.com.ar");
   if (spublishInterval != "N/A" && spublishInterval.length() > 0) {

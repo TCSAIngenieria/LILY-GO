@@ -53,7 +53,7 @@ HardwareSerial SensorSerial(2); // UART2
 #define LED_PIN 2
 #define WDT_TIMEOUT 120 // segundos para que reinicie por watchdog
 
-String versionado = "V08.01.00";
+String versionado = "V09.00.00";
 
 /*VARIABLES MQTT*/
 unsigned long ledTimer = 0;
@@ -133,7 +133,7 @@ unsigned long startAttemptTime = millis();
 
 /* Variables para envio de datos por mqtt */
 unsigned long lastPublish = 0;
-extern unsigned long publishInterval; // intervalo de publicacion del dato //60
+extern unsigned long publishInterval; // intervalo de publicacion del dato //300
                                       // segundos por default//
 extern unsigned long keepAliveInterval; // intervalo de publicacion de keep-alive // 900 seg por default
 unsigned long lastReconnectAttempt = 0;
@@ -389,7 +389,7 @@ void setup() {
 
   /*Configuracion MQTT*/
   mqtt.setSocketTimeout(20);
-  mqtt.setKeepAlive(30);
+  mqtt.setKeepAlive(120);
   mqtt.setBufferSize(2048);
   mqtt.setServer(MQTT_BROKER.c_str(), MQTT_PORT);
   mqtt.setCallback(mqttCallback);

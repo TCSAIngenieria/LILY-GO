@@ -312,8 +312,6 @@ String create_mqtt_json_ble(String topic, String ident, String fechayhora,
   
   doc["date"] = fechayhora;
   doc["index"] = numeroPaquete;
-  
-  if (data.frameType != 0x81 && data.rawHex.length() > 0) doc["rawHex"] = data.rawHex;
 
   if (data.frameType != 0 && data.frameType != 0x81) {
     char ftBuf[5];

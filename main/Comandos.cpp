@@ -111,6 +111,20 @@ static bool parseModbusIndex(String value, uint8_t &idx) {
   return true;
 }
 
+// Validar ID de evento estrictamente numerico dentro de 0..MAX_EVENTOS-1
+static bool parseEventoId(const String &raw, int &outId) {
+  String s = raw;
+  s.trim();
+  if (s.length() == 0) return false;
+  for (unsigned int i = 0; i < s.length(); i++) {
+    if (!isDigit(s[i])) return false;
+  }
+  long val = s.toInt();
+  if (val < 0 || val >= MAX_EVENTOS) return false;
+  outId = (int)val;
+  return true;
+}
+
 String procesarComando(String comando) {
   comando.trim();
   String respuesta = "";
@@ -775,25 +789,53 @@ String procesarComando(String comando) {
     String arg = comando.substring(9);
     int firstComma = arg.indexOf(',');
     if (firstComma != -1) {
-      int id = arg.substring(0, firstComma).toInt();
+      int id = -1;
       String resto = arg.substring(firstComma + 1);
       String err = "";
-      if (configurarEvento(id, resto, err)) {
+      if (!parseEventoId(arg.substring(0, firstComma), id)) {
+        respuesta = "[ERR] ID invalido (0-" + String(MAX_EVENTOS - 1) + ")";
+      } else if (configurarEvento(id, resto, err)) {
         respuesta = ">> EVENTO EV" + String(id) + " CONFIGURADO OK";
       } else {
         respuesta = "[ERR] " + err;
       }
     } else {
-      respuesta = "[ERR] Formato incorrecto. Uso: DVL+SEVT=<id>,<en>,<src>,<op>,<th>,<ton>,<act>,<trg> o DVL+SEVT=<id>,0";
+      respuesta = "[ERR] Formato incorrecto. Uso: DVL+SEVT=<0.." + String(MAX_EVENTOS - 1) + ">,<en>,<src>,<op>,<th>,<ton>,<act>,<trg> o DVL+SEVT=<id>,0";
     }
 
   } else if (comando.startsWith("DVL+QEVT=")) {
-    int id = comando.substring(9).toInt();
-    respuesta = obtenerConfiguracionEvento(id);
+    int id = -1;
+    if (!parseEventoId(comando.substring(9), id)) {
+      respuesta = "[ERR] ID invalido (0-" + String(MAX_EVENTOS - 1) + ")";
+    } else {
+      respuesta = obtenerConfiguracionEvento(id);
+    }
 
   } else if (comando == "DVL+EVT_STATUS") {
     extern float ADCValue[2];
     respuesta = obtenerEstadoEventos(leer_tension_principal(), leer_tension_backup(), ADCValue[0], ADCValue[1]);
+
+  } else if (comando.startsWith("DVL+EVT_STATUS=")) {
+    extern float ADCValue[2];
+    String arg = comando.substring(15);
+    arg.trim();
+    int dashIdx = arg.indexOf('-');
+    if (dashIdx != -1) {
+      int startId = -1, endId = -1;
+      if (!parseEventoId(arg.substring(0, dashIdx), startId) ||
+          !parseEventoId(arg.substring(dashIdx + 1), endId)) {
+        respuesta = "[ERR] Rango invalido (0-" + String(MAX_EVENTOS - 1) + ", max 10 por consulta). Ej: DVL+EVT_STATUS=0-9";
+      } else {
+        respuesta = obtenerEstadoEventosRango(startId, endId, leer_tension_principal(), leer_tension_backup(), ADCValue[0], ADCValue[1]);
+      }
+    } else {
+      int id = -1;
+      if (!parseEventoId(arg, id)) {
+        respuesta = "[ERR] ID invalido (0-" + String(MAX_EVENTOS - 1) + "). Uso: DVL+EVT_STATUS, =<id> o =<ini>-<fin>";
+      } else {
+        respuesta = obtenerEstadoEventoIndividual(id, leer_tension_principal(), leer_tension_backup(), ADCValue[0], ADCValue[1]);
+      }
+    }
 
   /* DISPARADORES POR FECHA Y HORA (DT0..DT3 PARA MOTOR DE EVENTOS) */
   } else if (comando.startsWith("DVL+SDT=")) {

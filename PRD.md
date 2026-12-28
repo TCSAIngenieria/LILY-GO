@@ -96,10 +96,7 @@ La Lily extrae y publica `battery_mv` en EA01/LS02, FEAB/H4 (tramas
 porcentajes ni compensaciones por química. La plataforma asocia cada sensor a
 sus pilas y calcula el porcentaje.
 
-El JSON BLE deja de publicar `% bat` y `battery_valid` (**cambio `MAJOR` en
-`V08.00.00`** respecto a `V07.xx`). `battery_mv` se publica si es distinto de
-`0` y `0xFFFF`; si la trama no informa tensión se omite. H4 `0x50` no informa ni
-hereda batería de otras tramas.
+El JSON BLE deja de publicar `% bat` y `battery_valid` (**cambio `MAJOR` en `V08.00.00`**) y elimina definitivamente `rawHex` (**cambio `MAJOR` en `V09.00.00`** para optimizar consumo de datos celulares). `battery_mv` se publica si es distinto de `0` y `0xFFFF`; si la trama no informa tensión se omite. H4 `0x50` no informa ni hereda batería de otras tramas.
 
 **Integración con eventos:** `BLE_BAT` en `MotorEventos` pasa a recibir y
 evaluar la tensión en **milivoltios (`mV`)** (ej. `BLE_BAT < 2500`). Cada
@@ -124,7 +121,7 @@ falsas alarmas con `0`.
 *   **Alisado (Promedio Móvil):** Muestreo acumulado (por defecto de 50 mediciones) antes de publicar un dato estabilizado.
 
 ### 4.6 Motor de Eventos Programable (Micro-PLC)
-*   Evaluador determinístico de **4 reglas** (`EV0` a `EV3`) ejecutado cada `100 ms` con persistencia en Flash NVS (`Preferences`) y temporizador de confirmación continua **TON** (`0` a `86400` segundos).
+*   Evaluador determinístico de **20 reglas** (`EV0` a `EV19`, ampliado en `V09.00.00` sin modificar `partitions.csv`) ejecutado cada `100 ms` con persistencia binaria compacta en Flash NVS (`putBytes`/`getBytes`, blob de 40 B por regla con migración automática desde claves legacy `e_0_*..e_3_*`), caché BLE ampliado a **32 dispositivos** y temporizador de confirmación continua **TON** (`0` a `86400` segundos).
 *   **Fuentes soportadas (`<src>`):**
     *   Alimentación y ADC: `VPRIN` (`GPIO36`), `VBACK` (`GPIO35`), `ADC0` (`GPIO34`), `ADC1` (`GPIO39`).
     *   Digitales y enlace: `DI1` (`GPIO13`), `DI2` (`GPIO14`), `COMM` (estado MQTT).
@@ -132,11 +129,11 @@ falsas alarmas con `0`.
     *   Sensores inalámbricos BLE Moko (con filtrado opcional por dirección MAC completa o últimos 4 caracteres hex `:<mac>`): `BLE_DOOR[:<mac>]`, `BLE_MOV[:<mac>]`, `BLE_TEMP[:<mac>]`, `BLE_HUM[:<mac>]`, `BLE_BAT[:<mac>]`.
     *   Salud ESP32: `TEMP_MCU`, `HEAP`, `BTN` (`GPIO0`).
     *   Disparadores horarios (`DT0` a `DT3` configurables por `DVL+SDT=<0..3>,<fecha_hora|0>[,<tz>]`): admiten fecha puntual (`YYYY-MM-DD HH:MM:SS`), horario diario (`HH:MM:SS`), comodines (`*`) y franja horaria opcional `,<tz>` respecto a UTC (`-12`..`+14`, ej. `-3`, default `0` = UTC), manteniendo el RTC y MQTT en UTC.
-*   **Acciones y rearme:** `MQTT`, `OUT:<pin>:HIGH`, `OUT:<pin>:LOW`, `OUT:<pin>:PULSE:<seg>`, `CYCLE_PWR` (`GPIO23`) y `RESTART`; con modos `ONESHOT` y `REPEAT:<seg>`. Configurables mediante `DVL+SEVT`, `DVL+QEVT` y `DVL+EVT_STATUS`.
+*   **Acciones y rearme:** `MQTT`, `OUT:<pin>:HIGH`, `OUT:<pin>:LOW`, `OUT:<pin>:PULSE:<seg>`, `CYCLE_PWR` (`GPIO23`) y `RESTART`; con modos `ONESHOT` y `REPEAT:<seg>`. Configurables mediante `DVL+SEVT`, `DVL+QEVT` y `DVL+EVT_STATUS` (compacto, `=<id>` o `=<ini>-<fin>` para proteger el límite MQTT de `2048 B`).
 
 ### 4.7 Sincronización de Reloj UTC (`ClockSync`)
 *   Módulo unificado (`ClockSync.h/.cpp`) encargado de mantener el RTC del ESP32 estrictamente en **UTC** sin depender de `+CCLK` ni zonas horarias NITZ locales del módem.
-*   En modo celular (`GSM`) opera de forma **no bloqueante** con jerarquía de fuentes `RED (*PSUTTZ) < GPS < NTP (+CNTP modo 1)`. Al validar `+CNTP:` vía URC en UTC puro, aplica reintento cada `60 s` ante fallo y resincronización cada `8 horas` tras éxito. En modo `WiFi` opera en paralelo mediante `updateClockFromNTP_wifi()` en `Fechayhora.cpp`.
+*   En modo celular (`GSM`) opera de forma **no bloqueante** con jerarquía de fuentes `RED (*PSUTTZ) < GPS < NTP (+CNTP modo 1)`. Al validar `+CNTP:` vía URC en UTC puro, aplica **backoff progresivo** ante fallos (`60 s` → `5 min` → `15 min` → `60 min`, o `60 min` directo desde el 2.º fallo si ya existe hora UTC válida por RED/GPS) y resincronización cada `8 horas` tras éxito. En modo `WiFi` opera en paralelo mediante `updateClockFromNTP_wifi()` en `Fechayhora.cpp`. En MQTT se utiliza `mqtt.setKeepAlive(120)` para minimizar tráfico celular de pings.
 
 ## 5. Protocolo de Telemetría (MQTT JSON Payloads)
 
@@ -206,7 +203,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
   "longitud": "-58.3816",
   "Tension_principal": 5.08,
   "Tension_backup": 4.208701,
-  "Version": "V08.01.00",
+  "Version": "V09.00.00",
   "reboot_count": 12,
   "conn_type": "GPRS",
   "conn_detail": "SIM7000 LTE-M",
@@ -222,7 +219,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
 Solo en el JSON keep alive se incluyen `Tension_principal` (`GPIO36/SOLAR_IN`), `Tension_backup` y `Version`. Si `Tension_principal` supera `4.5 V`, `leer_tension_backup()` devuelve `4.208701 V` de forma unificada tanto para `keep-alive` como para `VBACK` del Motor de Eventos y `DVL+EVT_STATUS`, porque en esa condición no puede medirse la pila por `GPIO35/VVBAT`; de lo contrario se usa la lectura real de `GPIO35`. Los JSON `DS18B20`, `SERIAL`, `MODBUS`, `BLE` y `/ADC` omiten tensiones y versión. Los paquetes ya guardados conservan el valor que tenían al generarse.
 
 ### 5.4 Payload de Eventos (Micro-PLC)
-Transmitido de inmediato al cumplirse la condición y temporizador TON de alguna regla (`EV0..EV3`) bajo el tópico `DVL/LILY-GO/<ID_LILY>/EVENTOS` (o encolado en Flash SPIFFS si no hay conexión MQTT):
+Transmitido de inmediato al cumplirse la condición y temporizador TON de alguna regla (`EV0..EV19`) bajo el tópico `DVL/LILY-GO/<ID_LILY>/EVENTOS` (o encolado en Flash SPIFFS si no hay conexión MQTT):
 ```json
 {
   "ident": "OBU_123",

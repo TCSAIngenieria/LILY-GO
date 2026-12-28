@@ -45,7 +45,6 @@ struct MokoSensorData {
   float accelX = 0;
   float accelY = 0;
   float accelZ = 0;
-  String rawHex = "";
   uint8_t motion = 0;
   uint8_t door = 0;
   bool doorOpen = false;

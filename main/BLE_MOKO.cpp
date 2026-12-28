@@ -241,13 +241,6 @@ private:
 
     if (isMoko) {
       const std::vector<uint8_t> &payload = advertisedDevice->getPayload();
-      // --- Build rawHex string ---
-      String rawHexStr = "";
-      for (size_t i = 0; i < payload.size(); i++) {
-        char buf[3];
-        sprintf(buf, "%02X", payload[i]);
-        rawHexStr += String(buf);
-      }
 
       // --- Prepare MokoSensorData ---
       MokoSensorData h4Data;
@@ -261,7 +254,6 @@ private:
       cleanMacH4.replace(":", "");
       h4Data.mac = cleanMacH4;
       h4Data.rssi = advertisedDevice->getRSSI();
-      h4Data.rawHex = rawHexStr;
       h4Data.lastUpdate = millis();
       h4Data.accelX = 0;
       h4Data.accelY = 0;
@@ -493,14 +485,6 @@ private:
         }
         _tempData.uuid = "EA01";
 
-
-        _tempData.rawHex = "";
-        for (size_t i = 0; i < payloadVector.size(); i++) {
-          char output[3];
-          sprintf(output, "%02X", payloadVector[i]);
-          _tempData.rawHex += String(output);
-        }
-
         _tempData.valid = true;
         _tempData.name = advertisedDevice->getName().c_str();
         String cleanMac = macAddress.c_str();
@@ -540,13 +524,6 @@ private:
 
       if (advertisedDevice->haveManufacturerData()) {
         std::string data = advertisedDevice->getManufacturerData();
-        String hexData = "";
-        for (int i = 0; i < data.length(); i++) {
-          char output[3];
-          sprintf(output, "%02X", (unsigned char)data[i]);
-          hexData += String(output);
-        }
-        _tempData.rawHex = hexData;
 
         if (data.length() >= 7) {
           int16_t tempRaw = ((uint8_t)data[3] << 8) | (uint8_t)data[4];
