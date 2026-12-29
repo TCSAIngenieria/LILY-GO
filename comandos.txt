@@ -16,8 +16,12 @@ Este documento detalla todos los comandos disponibles en el sistema, su sintaxis
 | Comando | Descripción | Ejemplo |
 | :--- | :--- | :--- |
 | `DVL+ID=<id>` | Establece el identificador del dispositivo. También actualiza el tópico MQTT. | `DVL+ID=EQUIPO_01` |
-| `DVL+SLAT=<lat>` | Establece la latitud del dispositivo. | `DVL+SLAT=-34.6037` |
-| `DVL+SLONG=<lon>` | Establece la longitud del dispositivo. | `DVL+SLONG=-58.3816` |
+| `DVL+SLAT=<lat>` | Establece la latitud (`-90.0` a `90.0`), valida rango y marca origen `MANUAL`. | `DVL+SLAT=-34.6037` |
+| `DVL+SLONG=<lon>` | Establece la longitud (`-180.0` a `180.0`), valida rango y marca origen `MANUAL`. | `DVL+SLONG=-58.3816` |
+| `DVL+EN_GPS=<0\|1\|2>` | Modo GNSS: `0` apagado, `1` siempre (arranque + reintentos), `2` inteligente (solo si no hay coordenadas válidas). | `DVL+EN_GPS=2` |
+| `DVL+SGPS_TIME=<seg>[,<reintento>]` | Ventana de búsqueda GNSS (`30..180` s, def. `60`) e intervalo de reintento automático (`0` = OFF o `300..604800` s). En celular pausa GPRS, guarda reportes en Flash y reenvía al reconectar. | `DVL+SGPS_TIME=90,3600` |
+| `DVL+GPS_FIX` | Dispara una búsqueda GNSS bajo demanda (`V09.02.00`). | `DVL+GPS_FIX` |
+| `DVL+QGPS` / `DVL+QGPS_TIME` | Diagnóstico completo GNSS (estado, origen, satélites, HDOP, próximo reintento) y tiempos configurados. | `DVL+QGPS` |
 
 ### Trama de Datos y Comunicación
 

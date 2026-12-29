@@ -3,7 +3,7 @@
 #include "DS18B20.h"
 #include "FOTA.h"
 #include "Flash.h"
-#include "GNSS.h" // Para setLatitude, setLongitude, setLocationValid
+#include "GNSS.h"
 #include "GPRS.h"
 
 extern TinyGsm modem;
@@ -132,11 +132,19 @@ String procesarComando(String comando) {
   /* COMANDO LATITUD */
   if (comando.startsWith("DVL+SLAT=")) {
     String nuevaLat = comando.substring(9);
-    guardar_en_flash("lat", nuevaLat);
-    ultimaLat = nuevaLat;
-    setLatitude(nuevaLat);
-    setLocationValid(true);
-    respuesta = "RLAT_OK";
+    nuevaLat.trim();
+    char *endPtr = nullptr;
+    float latVal = strtof(nuevaLat.c_str(), &endPtr);
+    if (nuevaLat.length() > 0 && endPtr != nuevaLat.c_str() && *endPtr == '\0' &&
+        isfinite(latVal) && latVal >= -90.0f && latVal <= 90.0f) {
+      String cleanLat = String(latVal, 6);
+      guardar_en_flash("lat", cleanLat);
+      ultimaLat = cleanLat;
+      gpsSetCoordSource("MANUAL");
+      respuesta = "RLAT_OK";
+    } else {
+      respuesta = "[ERR] Latitud invalida (rango -90.0 a 90.0)";
+    }
 
     /* COMANDO FILTRO ADC */
   } else if (comando.startsWith("DVL+SFIL=")) {
@@ -203,11 +211,19 @@ String procesarComando(String comando) {
     /* COMANDO LONGITUD */
   } else if (comando.startsWith("DVL+SLONG=")) {
     String nuevaLon = comando.substring(10);
-    guardar_en_flash("lon", nuevaLon);
-    ultimaLon = nuevaLon;
-    setLongitude(nuevaLon);
-    setLocationValid(true);
-    respuesta = "RLONG_OK";
+    nuevaLon.trim();
+    char *endPtr = nullptr;
+    float lonVal = strtof(nuevaLon.c_str(), &endPtr);
+    if (nuevaLon.length() > 0 && endPtr != nuevaLon.c_str() && *endPtr == '\0' &&
+        isfinite(lonVal) && lonVal >= -180.0f && lonVal <= 180.0f) {
+      String cleanLon = String(lonVal, 6);
+      guardar_en_flash("lon", cleanLon);
+      ultimaLon = cleanLon;
+      gpsSetCoordSource("MANUAL");
+      respuesta = "RLONG_OK";
+    } else {
+      respuesta = "[ERR] Longitud invalida (rango -180.0 a 180.0)";
+    }
 
     /* COMANDOS TRAMA DATOS */
   } else if (comando.startsWith("DVL+SFINI=")) {
@@ -570,16 +586,63 @@ String procesarComando(String comando) {
   else if (comando.startsWith("DVL+EN_GPS=")) {
     String v = comando.substring(String("DVL+EN_GPS=").length());
     v.trim();
-    en_gps = (v == "1") ? 1 : 0;
-
-    preferences.begin("enables", false);
-    preferences.putUInt("gps", en_gps);
-    preferences.end();
-    if (en_gps == 1) {
-      respuesta = ">> HABILITADO GPS";
+    if (v == "0" || v == "1" || v == "2") {
+      en_gps = (uint)v.toInt();
+      preferences.begin("enables", false);
+      preferences.putUInt("gps", en_gps);
+      preferences.end();
+      if (en_gps == 1) {
+        respuesta = ">> HABILITADO GPS (SIEMPRE)";
+      } else if (en_gps == 2) {
+        respuesta = ">> HABILITADO GPS (SOLO SIN COORDENADAS VALIDAS)";
+      } else {
+        respuesta = ">> DESHABILITADO GPS";
+      }
     } else {
-      respuesta = ">> DESHABILITADO GPS";
+      respuesta = "[ERR] Modo GPS invalido (0=OFF, 1=SIEMPRE, 2=SIN_COORDENADAS)";
     }
+  } else if (comando.startsWith("DVL+SGPS_TIME=")) {
+    String arg = comando.substring(String("DVL+SGPS_TIME=").length());
+    arg.trim();
+    int commaIdx = arg.indexOf(',');
+    String tStr = (commaIdx != -1) ? arg.substring(0, commaIdx) : arg;
+    String rStr = (commaIdx != -1) ? arg.substring(commaIdx + 1) : "";
+    tStr.trim();
+    rStr.trim();
+
+    char *endT = nullptr;
+    unsigned long tVal = strtoul(tStr.c_str(), &endT, 10);
+    bool tOk = tStr.length() > 0 && endT != nullptr && *endT == '\0' &&
+               tVal >= GPS_TIMEOUT_MIN_SEC && tVal <= GPS_TIMEOUT_MAX_SEC;
+
+    bool updateRetry = (commaIdx != -1);
+    unsigned long rVal = 0;
+    bool rOk = true;
+    if (updateRetry) {
+      char *endR = nullptr;
+      rVal = strtoul(rStr.c_str(), &endR, 10);
+      rOk = rStr.length() > 0 && endR != nullptr && *endR == '\0' &&
+            (rVal == 0 || (rVal >= GPS_RETRY_MIN_SEC && rVal <= GPS_RETRY_MAX_SEC));
+    }
+
+    if (tOk && rOk && gpsSetTiming((uint32_t)tVal, (uint32_t)rVal, updateRetry)) {
+      respuesta = ">> GPS_TIME SETEADO: TIMEOUT=" + String(gpsGetTimeoutSec()) +
+                  "s, REINTENTO=" + String(gpsGetRetryIntervalSec()) + "s";
+    } else {
+      respuesta = "[ERR] Uso: DVL+SGPS_TIME=<30..180>[,<0 o 300..604800>]";
+    }
+  } else if (comando == "DVL+QGPS_TIME") {
+    respuesta = "GPS_TIMEOUT=" + String(gpsGetTimeoutSec()) +
+                "s | GPS_RETRY=" + String(gpsGetRetryIntervalSec()) + "s";
+  } else if (comando == "DVL+GPS_FIX") {
+    String gpsErr = "";
+    if (gpsRequestManualFix(&gpsErr)) {
+      respuesta = ">> GPS_FIX INICIADO (TIMEOUT=" + String(gpsGetTimeoutSec()) + "s)";
+    } else {
+      respuesta = "[ERR] " + gpsErr;
+    }
+  } else if (comando == "DVL+QGPS") {
+    respuesta = gpsGetStatusString();
   }
 
   /*comando para habilitar o deshabilitar WiFi*/

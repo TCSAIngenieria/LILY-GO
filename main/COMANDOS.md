@@ -23,7 +23,7 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM (normalizado en mayúsculas y sin espacios), actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
-| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V09.01.00` |
+| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V09.02.00` |
 | `DVL+RESET` | Ejecuta un reinicio inmediato por software del microcontrolador ESP32 (`ESP.restart()`). | `DVL+RESET` | `>> Reiniciando dispositivo...` |
 | `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (entero `> 0` segundos; por defecto de fábrica **`300 s`** desde `V09.00.00`). | `DVL+STIME=300` | `TIEMPO SETEADO OK` |
 | `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=300` |
@@ -97,13 +97,19 @@ IP Asignada        : 10.124.88.14
 
 ## 5. Geolocalización (GNSS / Posicionamiento Manual)
 
+Desde `V09.02.00`, el subsistema GNSS opera de forma **no bloqueante** (sondeo a `1 Hz`), habilita **multi-constelación** (`AT+CGNSMOD=1,1,1,0`: GPS + GLONASS + BeiDou), valida coordenadas (`-90..90`, `-180..180`, descarta `0,0`) y calidad del fix (`HDOP <= 5.0` o `usat >= 4`, conservando el mejor candidato dentro de la ventana). En equipos con WiFi activo, la búsqueda GNSS corre en paralelo sin demorar MQTT. En modo celular, durante los **reintentos automáticos** o `DVL+GPS_FIX`, el módem pausa temporalmente la sesión GPRS/MQTT (restricción RF del SIM7000G), **todo reporte generado se guarda en Flash SPIFFS** (incluyendo `/EVENTOS`) y se envía automáticamente al reconectar.
+
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
-| `DVL+EN_GPS=<1\|0>` | Habilita (`1`) o deshabilita (`0`) la adquisición de coordenadas GNSS al inicio. Si se deshabilita (`0`), el módem inicia directamente la conexión celular sin demoras de búsqueda satelital. | `DVL+EN_GPS=0` | `>> DESHABILITADO GPS` |
-| `DVL+QEN_GPS` | Consulta si la adquisición GNSS se encuentra habilitada. | `DVL+QEN_GPS` | `EN_GPS=0` |
-| `DVL+SLAT=<lat>` | Define manualmente la latitud del punto de instalación en grados decimales y la persiste en Flash. | `DVL+SLAT=-34.603722` | `RLAT_OK` |
+| `DVL+EN_GPS=<0\|1\|2>` | Configura el modo GNSS en NVM:<br>• `0`: **Deshabilitado** (coordenadas manuales).<br>• `1`: **Siempre** (busca al arranque y en reintentos programados).<br>• `2`: **Inteligente** (solo busca si no hay coordenadas válidas guardadas en Flash). | `DVL+EN_GPS=2` | `>> HABILITADO GPS (SOLO SIN COORDENADAS VALIDAS)` |
+| `DVL+QEN_GPS` | Consulta el modo GNSS configurado (`0`, `1` o `2`). | `DVL+QEN_GPS` | `EN_GPS=2` |
+| `DVL+SGPS_TIME=<seg>[,<reintento>]` | Configura en NVM la ventana de búsqueda (`30..180` s, default `60`) y, opcionalmente, el intervalo de **reintento automático** (`0` = deshabilitado, o `300..604800` s). | `DVL+SGPS_TIME=90,3600` | `>> GPS_TIME SETEADO: TIMEOUT=90s, REINTENTO=3600s` |
+| `DVL+QGPS_TIME` | Consulta la ventana de búsqueda y el intervalo de reintento GNSS configurados. | `DVL+QGPS_TIME` | `GPS_TIMEOUT=90s \| GPS_RETRY=3600s` |
+| `DVL+GPS_FIX` | Dispara una búsqueda GNSS bajo demanda (en GPRS pausa datos brevemente, resguarda reportes en Flash y reconecta al finalizar). | `DVL+GPS_FIX` | `>> GPS_FIX INICIADO (TIMEOUT=90s)` |
+| `DVL+QGPS` | Devuelve diagnóstico completo GNSS: modo, estado (`IDLE`/`BUSCANDO`/`COOLDOWN`), último resultado, origen (`GPS`/`MANUAL`/`N/A`), `LAT`/`LON`, satélites `usat/vsat`, `HDOP`, timeout, reintento y tiempo restante al próximo reintento. | `DVL+QGPS` | `EN_GPS=1 \| ESTADO=IDLE \| ULTIMO=FIX_OK \| ORIGEN=GPS \| ...` |
+| `DVL+SLAT=<lat>` | Define manualmente la latitud (`-90.0` a `90.0`), valida el formato y marca origen `MANUAL` en Flash. | `DVL+SLAT=-34.603722` | `RLAT_OK` |
 | `DVL+QLAT` | Consulta la última latitud válida almacenada (manual o adquirida por GNSS). | `DVL+QLAT` | `LAT=-34.603722` |
-| `DVL+SLONG=<long>` | Define manualmente la longitud del punto de instalación en grados decimales y la persiste en Flash. | `DVL+SLONG=-58.381592` | `RLONG_OK` |
+| `DVL+SLONG=<long>` | Define manualmente la longitud (`-180.0` a `180.0`), valida el formato y marca origen `MANUAL` en Flash. | `DVL+SLONG=-58.381592` | `RLONG_OK` |
 | `DVL+QLONG` | Consulta la última longitud válida almacenada (manual o adquirida por GNSS). | `DVL+QLONG` | `LONG=-58.381592` |
 
 ---

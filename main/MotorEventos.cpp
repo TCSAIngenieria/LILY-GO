@@ -826,7 +826,9 @@ static bool evaluarCondicion(float valor, EventOperator op, float umbral) {
 }
 
 static void emitirReporteEventoMQTT(int id, float valActual) {
-  StaticJsonDocument<384> doc;
+  String topicEvt = topic1 + "/EVENTOS";
+  StaticJsonDocument<448> doc;
+  doc["topic"]     = topicEvt;
   doc["ident"]     = ident;
   doc["status"]    = "event-triggered";
   doc["event_id"]  = id;
@@ -841,10 +843,9 @@ static void emitirReporteEventoMQTT(int id, float valActual) {
   doc["ton"]       = eventRules[id].tonSeconds;
   doc["action"]    = eventActionToString(eventRules[id].actionType, eventRules[id].outPin, eventRules[id].pulseSeconds);
 
-  char payload[384];
+  char payload[448];
   serializeJson(doc, payload, sizeof(payload));
 
-  String topicEvt = topic1 + "/EVENTOS";
   DVL_PRINTF("[EVENTOS] Disparo Regla EV%d -> Publicando en %s: %s\n", id, topicEvt.c_str(), payload);
 
   if (mqtt.connected()) {

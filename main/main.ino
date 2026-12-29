@@ -53,7 +53,7 @@ HardwareSerial SensorSerial(2); // UART2
 #define LED_PIN 2
 #define WDT_TIMEOUT 120 // segundos para que reinicie por watchdog
 
-String versionado = "V09.01.00";
+String versionado = "V09.02.00";
 
 /*VARIABLES MQTT*/
 unsigned long ledTimer = 0;
@@ -109,12 +109,9 @@ bool TINY_GSM_USE_GPRS = true;  // uso del gprs
 bool TINY_GSM_USE_WIFI = false; // uso del wifi
 
 // Control de fases
-bool faseGPS = true;           // Empezamos buscando latitud/longitud
-bool faseGPRS_WIFI = false;    // Activamos GPRS luego del GPS
-
-/*Tiempo de busqueda de latitud y longitud de GPS al inicio*/
-unsigned long tiempoInicioGPS = 0;
-const unsigned long tiempoLimiteGPS = 1UL * 60UL * 1000UL; // 1 minuto
+bool faseGPS = true;           // Empezamos buscando latitud/longitud (no bloqueante)
+bool faseGPRS_WIFI = false;    // Activamos GPRS luego del GPS (o en paralelo si hay WiFi)
+static bool gpsBootStarted = false;
 
 /* Temporizador para intentos de GPRS */
 unsigned long lastGprsConnectAttempt = 0;
@@ -218,6 +215,9 @@ void setup() {
   en_adc = preferences.getUInt("adc", 0);
   en_modem = preferences.getUInt("modem", 1);
   en_gps = preferences.getUInt("gps", 1);
+  if (en_gps > 2) {
+    en_gps = 1;
+  }
   en_wifi = preferences.getUInt("wifi", 1);
   preferences.end();
 
@@ -385,7 +385,13 @@ void setup() {
   }
 
   lectura_flash();
+  gpsLoadConfig();
   cargarConfiguracionParser();
+
+  // Si WiFi ya conecto en setup(), habilitar faseGPRS_WIFI para no esperar al GPS del modem
+  if (TINY_GSM_USE_WIFI && WiFi.status() == WL_CONNECTED) {
+    faseGPRS_WIFI = true;
+  }
 
   /*Configuracion MQTT*/
   mqtt.setSocketTimeout(20);
@@ -453,69 +459,29 @@ void loop() {
   // (La deteccion del boton AP ahora se maneja en la tarea paralela
   // buttonTaskTracker)
 
-  // ========== FASE GPS E INICIALIZACION DE MODEM ==========
+  // ========== FASE GPS (NO BLOQUEANTE) E INICIALIZACION DE MODEM ==========
+  gpsLoop();
+
   if (faseGPS) {
     if (!en_modem) {
       DVL_PRINTLN("[MODEM] Deshabilitado por configuracion (EN_MODEM=0). Omitiendo GPS e inicio GSM.");
       faseGPS = false;
       faseGPRS_WIFI = true;
       digitalWrite(LED_PIN, false);
-    } else {
-      if (en_gps && tiempoLimiteGPS > 0) {
-        DVL_PRINTLN("[GPS] Entrando a fase GPS bloqueante...");
-        enableGPS();
-        float lat, lon;
-        int gpsYear = 0, gpsMonth = 0, gpsDay = 0;
-        int gpsHour = 0, gpsMinute = 0, gpsSecond = 0;
-        unsigned long tiempoInicioBloqueo = millis();
-        bool fix_conseguido = false;
-
-        while (!fix_conseguido &&
-               millis() - tiempoInicioBloqueo < tiempoLimiteGPS) {
-
-          esp_task_wdt_reset();
-          if (modem.getGPS(&lat, &lon, nullptr, nullptr, nullptr, nullptr,
-                           nullptr, &gpsYear, &gpsMonth, &gpsDay,
-                           &gpsHour, &gpsMinute, &gpsSecond)) {
-            fix_conseguido = true;
-            setClockFromGpsUtc(gpsYear, gpsMonth, gpsDay,
-                               gpsHour, gpsMinute, gpsSecond);
-            String nuevaLat = String(lat, 6);
-            String nuevaLon = String(lon, 6);
-            setLocationValid(true);
-
-            setLatitude(nuevaLat);
-            setLongitude(nuevaLon);
-            ultimaLat = nuevaLat;
-            ultimaLon = nuevaLon;
-
-            DVL_PRINTLN("GPS FIX conseguido:");
-            DVL_PRINTLN("Latitud actual: " + ultimaLat);
-            DVL_PRINTLN("Longitud actual: " + ultimaLon);
-
-            guardar_en_flash("lat", nuevaLat);
-            guardar_en_flash("lon", nuevaLon);
-            esp_task_wdt_reset();
-          }
-
-          // Parpadeo LED sin delay bloqueante
-          static unsigned long lastBlink = 0;
-          if (millis() - lastBlink > 300) {
-            digitalWrite(LED_PIN, !digitalRead(LED_PIN));
-            lastBlink = millis();
-            esp_task_wdt_reset();
-          }
-          esp_task_wdt_reset();
-          delay(10); // pequeño delay para no saturar CPU
-        }
-
-        // Apagamos GPS antes de pasar a fase de datos (sin reiniciar hardware del modem)
-        disableGPS();
-        delay(500);
+    } else if (!gpsBootStarted) {
+      gpsBootStarted = true;
+      bool buscarEnBoot = (en_gps == 1) || (en_gps == 2 && !gpsHasValidSavedCoords());
+      if (buscarEnBoot) {
+        gpsStartSession(true);
       } else {
-        DVL_PRINTLN("[GPS] Omitido (EN_GPS=0). Iniciando modem directamente para conexion celular...");
+        if (en_gps == 2) {
+          DVL_PRINTLN("[GPS] Omitido (EN_GPS=2 y ya existen coordenadas validas en Flash).");
+        } else {
+          DVL_PRINTLN("[GPS] Omitido (EN_GPS=0). Iniciando modem directamente para conexion celular...");
+        }
+        gpsMarkBootSkipped();
       }
-
+    } else if (gpsBootCompleted() && !gpsIsBusy()) {
       // Inicializacion supervisada del modem (se ejecuta siempre que en_modem == 1, con o sin GPS)
       esp_task_wdt_reset();
       if (!modem.init()) {
@@ -620,7 +586,7 @@ void loop() {
         }
       }
 
-    } else if (!TINY_GSM_USE_WIFI && TINY_GSM_USE_GPRS && en_modem) {
+    } else if (!TINY_GSM_USE_WIFI && TINY_GSM_USE_GPRS && en_modem && !gpsIsUsingModem() && !faseGPS) {
 
       if (activeMqttClient != 2) {
         mqtt.disconnect();
@@ -670,12 +636,12 @@ void loop() {
   }
 
   // Atiende avisos de hora aun cuando NTP falla o no hay sesion de datos.
-  if (en_modem && TINY_GSM_USE_GPRS) {
+  if (en_modem && TINY_GSM_USE_GPRS && !gpsIsUsingModem() && !faseGPS) {
     serviceClockFromModem(modem, isModemConnected && isGprsActive);
   }
 
   bool hasNetwork = (TINY_GSM_USE_WIFI && WiFi.status() == WL_CONNECTED) ||
-                    (TINY_GSM_USE_GPRS && isModemConnected && isGprsActive);
+                    (TINY_GSM_USE_GPRS && isModemConnected && isGprsActive && !gpsIsUsingModem());
 
   if (!hasNetwork && mqtt.connected()) {
     mqtt.disconnect();
@@ -1099,7 +1065,7 @@ void loop() {
     lastNoDataMessage = millis();
   }
 
-  if (mqttActivo && millis() - mqttUltimaConexionOK > MQTT_TIMEOUT) {
+  if (mqttActivo && !gpsIsUsingModem() && millis() - mqttUltimaConexionOK > MQTT_TIMEOUT) {
     DVL_PRINTLN("🕒 Tiempo sin reconexion MQTT superado. Reiniciando...");
     delay(1000);
     ESP.restart();

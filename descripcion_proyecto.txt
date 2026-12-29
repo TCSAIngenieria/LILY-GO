@@ -5,7 +5,7 @@ Este proyecto implementa un firmware para dispositivos **LILYGO T-SIM7000G (ESP3
 
 ## 2. Alcance del Proyecto
 El firmware está orientado a la monitorización remota de activos, permitiendo:
-- **Geolocalización:** Rastreo de ubicación mediante GNSS (GPS/GLONASS).
+- **Geolocalización (`V09.02.00`):** Rastreo GNSS no bloqueante a `1 Hz` (GPS + GLONASS + BeiDou, validación de `HDOP`/satélites, mejor candidato), modos `DVL+EN_GPS=0/1/2`, timeout y reintento automático (`DVL+SGPS_TIME=<seg>[,<reintento>]`), `DVL+GPS_FIX` y `DVL+QGPS`. Durante reintentos por celular pausa GPRS, almacena reportes en Flash SPIFFS (incluyendo `/EVENTOS`) y los retransmite al reconectar.
 - **Telemetría de Sensores:** Lectura de sensores analógicos (ADC), digitales (DS18B20) e industriales (Modbus RTU).
 - **Conectividad Híbrida:** Redundancia de comunicación mediante GPRS (celular) y WiFi.
 - **Gestión Remota:** Configuración y actualización de firmware (FOTA) de manera remota.

@@ -135,6 +135,12 @@ falsas alarmas con `0`.
 *   Módulo unificado (`ClockSync.h/.cpp`) encargado de mantener el RTC del ESP32 estrictamente en **UTC** sin depender de `+CCLK` ni zonas horarias NITZ locales del módem.
 *   En modo celular (`GSM`) opera de forma **no bloqueante** con jerarquía de fuentes `RED (*PSUTTZ) < GPS < NTP (+CNTP modo 1)`. Al validar `+CNTP:` vía URC en UTC puro, aplica **backoff progresivo** ante fallos (`60 s` → `5 min` → `15 min` → `60 min`, o `60 min` directo desde el 2.º fallo si ya existe hora UTC válida por RED/GPS) y resincronización cada `8 horas` tras éxito. En modo `WiFi` opera en paralelo mediante `updateClockFromNTP_wifi()` en `Fechayhora.cpp`. En MQTT se utiliza `mqtt.setKeepAlive(120)` para minimizar tráfico celular de pings.
 
+### 4.8 Subsistema GNSS No Bloqueante y Reintentos Programables (`V09.02.00`)
+*   Máquina de estados no bloqueante en `GNSS.h/.cpp` con sondeo a **`1 Hz`**, soporte multi-constelación (`AT+CGNSMOD=1,1,1,0`: GPS + GLONASS + BeiDou) y validación de calidad del fix (`-90..90` / `-180..180`, descarta `0,0`, exige `HDOP <= 5.0` o `usat >= 4` conservando el mejor candidato dentro de la ventana).
+*   **Modos `DVL+EN_GPS`:** `0` deshabilitado, `1` siempre (arranque + reintentos) y `2` inteligente (solo si no hay coordenadas válidas en NVS).
+*   **Timeout y reintento automático:** `DVL+SGPS_TIME=<30..180>[,<0|300..604800>]`, `DVL+QGPS_TIME`, fix bajo demanda `DVL+GPS_FIX` y diagnóstico `DVL+QGPS`.
+*   **Convivencia con red y buffering Flash:** con WiFi activo, GNSS opera en paralelo sin interrumpir MQTT; en modo celular (restricción RF del SIM7000G), cada reintento pausa limpiamente GPRS/MQTT, resguarda en **Flash SPIFFS** todos los reportes generados (incluidas alertas `/EVENTOS`) y los vacía automáticamente al reconectar.
+
 ## 5. Protocolo de Telemetría (MQTT JSON Payloads)
 
 Todos los reportes periódicos enviados al Broker MQTT (tópico base: `DVL/LILY-GO/<ID_LILY>`) se estructuran en formato JSON. Dependiendo de los módulos activos, el firmware transmite diferentes payloads:
@@ -203,7 +209,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
   "longitud": "-58.3816",
   "Tension_principal": 5.08,
   "Tension_backup": 4.208701,
-  "Version": "V09.01.00",
+  "Version": "V09.02.00",
   "reboot_count": 12,
   "conn_type": "GPRS",
   "conn_detail": "SIM7000 LTE-M",
