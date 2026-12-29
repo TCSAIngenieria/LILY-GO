@@ -53,7 +53,7 @@ HardwareSerial SensorSerial(2); // UART2
 #define LED_PIN 2
 #define WDT_TIMEOUT 120 // segundos para que reinicie por watchdog
 
-String versionado = "V09.00.00";
+String versionado = "V09.01.00";
 
 /*VARIABLES MQTT*/
 unsigned long ledTimer = 0;
@@ -413,6 +413,7 @@ void loop() {
     if (TINY_GSM_USE_WIFI) {
       wifiMqttFailCount = 0;
     }
+    FOTA.checkAndPublishPostBootResult();
   }
   unsigned long now = millis();
   static unsigned long unahora = 0;
@@ -1107,6 +1108,7 @@ void loop() {
   // ---- OTRAS FUNCIONES ----
 
   escucharComandos();
+  FOTA.processPending();
 
   // Solo leo SerialSecundario si está habilitado EN_SERIAL
   if (en_serial == 1) {

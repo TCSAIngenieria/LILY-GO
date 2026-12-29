@@ -48,7 +48,7 @@ Batería BLE V08.00.00 / Payload compacto V09.00.00 (cambios MAJOR): la Lily pub
 
 | Comando | Descripción | Ejemplo |
 | :--- | :--- | :--- |
-| `DVL+FOTA=<url>` | Inicia una actualización de firmware Over-The-Air desde la URL especificada. | `DVL+FOTA=http://server.com/firmware.bin` |
+| `DVL+FOTA=<url>` | Encola y ejecuta una actualización de firmware Over-The-Air desde la URL especificada (WiFi o GPRS `mux=1`). Publica inicio, progreso cada **5 %**, errores, `rebooting` y `completed` en `DVL/LILY-GO/<ID>/FOTA/STATUS`. Solo guarda la URL en NVS tras éxito real (`V09.01.00`). | `DVL+FOTA=http://server.com/firmware.bin` |
 
 ### Control de Hardware
 

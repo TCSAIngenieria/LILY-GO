@@ -346,11 +346,12 @@ String procesarComando(String comando) {
   } else if (comando.startsWith("DVL+FOTA=")) {
     String urlFOTA = comando.substring(9);
     urlFOTA.trim();
-    FOTA.startUpdate(urlFOTA);
-    preferences.begin("fota", false);
-    preferences.putString("url", urlFOTA); // Guarda la nueva URL
-    preferences.end();
-    respuesta = "FOTA_INICIADA";
+    String fotaErr = "";
+    if (FOTA.requestUpdate(urlFOTA, &fotaErr)) {
+      respuesta = "FOTA_INICIADA";
+    } else {
+      respuesta = "[ERR] " + fotaErr;
+    }
 
   } else if (comando.startsWith("DVL+CFG_FOTA=")) {
     String args = comando.substring(13);

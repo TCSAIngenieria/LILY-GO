@@ -203,7 +203,7 @@ Emitido periódicamente según el intervalo configurado en Flash con `DVL+SKA=<s
   "longitud": "-58.3816",
   "Tension_principal": 5.08,
   "Tension_backup": 4.208701,
-  "Version": "V09.00.00",
+  "Version": "V09.01.00",
   "reboot_count": 12,
   "conn_type": "GPRS",
   "conn_detail": "SIM7000 LTE-M",
@@ -235,6 +235,24 @@ Transmitido de inmediato al cumplirse la condición y temporizador TON de alguna
   "action": "MQTT"
 }
 ```
+
+### 5.5 Payload de Progreso y Estado FOTA (`V09.01.00`)
+Publicado en `DVL/LILY-GO/<ID_LILY>/FOTA/STATUS` con ejecución desacoplada en `loop()`, socket celular independiente (`mux=1` en SIM7000G), validación `HTTP 200`, cierre limpio con `Update.abort()` ante fallos, reporte cada **5 %** (`0, 5, ..., 95`), `rebooting` (`100 %`) y confirmación `completed` tras el reinicio (la URL se persiste en NVS únicamente si `Update.end(true)` tiene éxito):
+```json
+{
+  "topic": "DVL/LILY-GO/OBU_123/FOTA/STATUS",
+  "ident": "OBU_123",
+  "status": "downloading",
+  "progress": 45,
+  "date": "2026-12-29 12:30:00",
+  "from_version": "V09.00.00",
+  "transport": "GPRS",
+  "bytes_written": 691200,
+  "bytes_total": 1536000,
+  "elapsed_s": 52
+}
+```
+Estados emitidos: `started`, `downloading`, `rebooting`, `completed` (incluye `to_version`) y `error` (incluye `error_code` y `message`: `ALREADY_RUNNING`, `INVALID_URL`, `NO_NETWORK`, `HTTPS_UNSUPPORTED`, `CONNECT_FAILED`, `HEADER_TIMEOUT`, `HTTP_STATUS`, `INVALID_CONTENT_LENGTH`, `NO_SPACE`, `UPDATE_BEGIN_FAILED`, `WRITE_FAILED`, `STALL_TIMEOUT`, `DOWNLOAD_TIMEOUT`, `INCOMPLETE`, `UPDATE_END_FAILED`).
 
 ## 6. Topología en Estrella y Gateway Local (AP Bridge)
 

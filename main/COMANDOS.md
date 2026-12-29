@@ -12,6 +12,7 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
     * **Tópico de Publicación (Respuesta):** `DVL/LILY-GO/<ID>/RESPUESTA` (ej. `DVL/LILY-GO/60000/RESPUESTA`).
 3. **Tópicos de Telemetría y Alertas Inmediatas:**
     * **Reporte de Eventos (Micro-PLC):** `DVL/LILY-GO/<ID>/EVENTOS` (`status: "event-triggered"`, `event_id`, `src`, `val`, `op`, `threshold`, `ton`, `action`).
+    * **Progreso y Estado FOTA (`V09.01.00`):** `DVL/LILY-GO/<ID>/FOTA/STATUS` (`status`: `started`, `downloading` cada **5 %**, `rebooting`, `completed` post-reinicio y `error` con `error_code` / `message`).
 4. **Retransmisión a Satélites (Modo Gateway AP Bridge / Serial Bridge):**
     * Cuando el equipo opera como Hub Central (`DVL+EN_WIFI=2` o `DVL+EN_SERIAL=2`), se suscribe a los tópicos comodín `DVL/+/+/COMANDOS` y `DVL/+/+/FOTA`, encolando y entregando automáticamente los comandos dirigidos a los nodos satélites asociados.
 
@@ -22,13 +23,13 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM (normalizado en mayúsculas y sin espacios), actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
-| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V09.00.00` |
+| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V09.01.00` |
 | `DVL+RESET` | Ejecuta un reinicio inmediato por software del microcontrolador ESP32 (`ESP.restart()`). | `DVL+RESET` | `>> Reiniciando dispositivo...` |
 | `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (entero `> 0` segundos; por defecto de fábrica **`300 s`** desde `V09.00.00`). | `DVL+STIME=300` | `TIEMPO SETEADO OK` |
 | `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=300` |
 | `DVL+SKA=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de la trama Keep Alive (en segundos, por defecto 900s; al arrancar envía una primera trama inmediata al conectar a MQTT). | `DVL+SKA=900` | `KEEP ALIVE SETEADO OK` |
 | `DVL+QKA` | Consulta el intervalo de publicación de la trama Keep Alive configurado actualmente. | `DVL+QKA` | `KEEP_ALIVE=900` |
-| `DVL+FOTA=<url>` | Inicia una actualización remota de firmware (FOTA) descargando el binario desde la URL indicada (soporta WiFi o GPRS según la interfaz activa). | `DVL+FOTA=http://servidor.com/fw/iot_lite_v071800.bin` | `FOTA_INICIADA` |
+| `DVL+FOTA=<url>` | Encola y ejecuta desde `loop()` una actualización remota de firmware (FOTA) descargando el binario desde la URL indicada (WiFi o GPRS en `mux=1` sin tumbar MQTT). Reporta inicio, progreso cada **5 %**, errores (`error_code`/`message`), `rebooting` y `completed` post-reinicio en `DVL/LILY-GO/<ID>/FOTA/STATUS`. Valida `HTTP 200`, ejecuta `Update.abort()` en todo error y solo persiste la URL en NVS tras éxito real. | `DVL+FOTA=http://servidor.com/fw/iot_lite_v090100.bin` | `FOTA_INICIADA` |
 | `DVL+CFG_FOTA=<t>,<sec>` | Configura los parámetros de descarga FOTA en NVM:<br>• `<t>`: Timeout máximo en segundos (`> 0`).<br>• `<sec>`: Protocolo (`0` = HTTP estándar, `1` = HTTPS seguro). | `DVL+CFG_FOTA=600,0` | `>> FOTA CONFIGURADO: TIMEOUT=600s, SEGURIDAD=0` |
 | `DVL+QCFG_FOTA` | Consulta los parámetros actuales de timeout y seguridad configurados para FOTA. | `DVL+QCFG_FOTA` | `TIMEOUT=600 \| SECURE=0` |
 

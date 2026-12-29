@@ -101,8 +101,8 @@ void mqttCallback(char *topic, byte *payload, unsigned int len) {
           preferences.end();
 
           if (storedURL != message) {
-            DVL_PRINTLN(" Nueva URL FOTA detectada para mi. Iniciando actualizacion...");
-            FOTA.startUpdate(message);
+            DVL_PRINTLN(" Nueva URL FOTA detectada para mi. Solicitando actualizacion...");
+            FOTA.requestUpdate(message);
           } else {
             DVL_PRINTLN("URL FOTA igual a la actual. Ignorando.");
           }
@@ -128,8 +128,8 @@ void mqttCallback(char *topic, byte *payload, unsigned int len) {
     preferences.end();
 
     if (storedURL != message) {
-      DVL_PRINTLN(" Nueva URL FOTA detectada (fallback). Iniciando actualizacion...");
-      FOTA.startUpdate(message);
+      DVL_PRINTLN(" Nueva URL FOTA detectada (fallback). Solicitando actualizacion...");
+      FOTA.requestUpdate(message);
     } else {
       DVL_PRINTLN("URL FOTA igual a la actual. Ignorando.");
     }

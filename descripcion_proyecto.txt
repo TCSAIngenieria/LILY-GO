@@ -49,7 +49,7 @@ El firmware está orientado a la monitorización remota de activos, permitiendo:
 #### Gestión del Dispositivo
 - **Modo AP (Access Point):** Servidor web integrado para configuración inicial (WiFi, parámetros MQTT) activable mediante botón físico.
 - **Comandos Seriales/Remotos:** Interfaz de línea de comandos (CLI) para configuración en tiempo real (ver `main/COMANDOS.md` y `comandos.txt`).
-- **FOTA:** Actualización de firmware vía HTTP.
+- **FOTA con telemetría de progreso (`V09.01.00`):** Actualización de firmware vía HTTP/HTTPS desacoplada de `mqttCallback()` y ejecutada en `loop()` (sobre GPRS utiliza `mux=1` para mantener vivo MQTT en `mux=0`). Publica `started`, `downloading` cada **5 %**, `rebooting`, `completed` post-reinicio y `error` (con `error_code` y diagnóstico real de `Update.errorString()`) en `DVL/LILY-GO/<ID_LILY>/FOTA/STATUS`. Valida `HTTP 200`, llama siempre a `Update.abort()` ante fallos y solo persiste la URL en NVS tras éxito real.
 - **Watchdog:** Mecanismos de reinicio automático ante fallos de software o módem.
 
 ## 4. Arquitectura de Datos
@@ -58,5 +58,6 @@ El sistema reporta datos en formato JSON a través de tópicos MQTT específicos
 - `DVL/LILY-GO/<ID_LILY>/ADC`: Reportes específicos de entradas analógicas.
 - `DVL/LILY-GO/<ID_LILY>/MODBUS/<idx>`: Reportes Modbus separados por consulta (idx 1-25), con `baud` y `paridad`. El ID del dispositivo está en el primer byte de la trama `consulta`.
 - `DVL/LILY-GO/<ID_LILY>/EVENTOS`: Alertas inmediatas generadas por el Motor de Eventos (Micro-PLC).
+- `DVL/LILY-GO/<ID_LILY>/FOTA/STATUS`: Estado y progreso FOTA (`started`, `downloading` cada 5 %, `rebooting`, `completed` y `error`).
 
 Los paquetes incluyen timestamp, ubicación, e información de sensores según la configuración habilitada (`EN_SENSOR`, `EN_SERIAL`, `EN_MODBUS`).
