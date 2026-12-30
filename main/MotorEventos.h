@@ -98,6 +98,7 @@ struct EventRule {
   unsigned long lastFiredTime;
   unsigned long pulseStartTime;
   bool pulseActive;
+  float lastVal;
 };
 
 struct DateTimeTrigger {

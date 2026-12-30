@@ -207,7 +207,7 @@ Cualquier comando que comience con `EXP+` será retransmitido tal cual al puerto
 
 ## 6. Motor de Eventos (Micro-PLC) y Disparadores Fecha/Hora
 
-Permite programar hasta **20 reglas determinísticas** (`EV0`..`EV19`, evaluadas cada 100 ms con temporizador TON en almacenamiento binario compacto NVS y migración automática desde `EV0..EV3` legacy) y **4 disparadores por fecha y hora** (`DT0`..`DT3`). Las alertas se publican de inmediato en `DVL/LILY-GO/<ID_EQUIPO>/EVENTOS` (o en Flash si no hay enlace MQTT).
+Permite programar hasta **20 reglas determinísticas** (`EV0`..`EV19`, evaluadas cada 100 ms con temporizador TON en almacenamiento binario compacto NVS y migración automática desde `EV0..EV3` legacy) y **4 disparadores por fecha y hora** (`DT0`..`DT3`). Desde `V10.00.00`, las alertas se publican de inmediato en `DVL/LILY-GO/<ID_EQUIPO>/EVENTOS/EV<id>` (`"event-triggered"` al disparar y `"event-cleared"` al normalizarse o deshabilitar una regla disparada; o en Flash SPIFFS si no hay enlace MQTT).
 
 ### Configurar Regla de Evento (`DVL+SEVT`)
 - **Sintaxis:** `DVL+SEVT=<id>,<en>,<src>,<op>,<th>,<ton>,<act>,<trg>` (o `DVL+SEVT=<id>,0` para deshabilitar).

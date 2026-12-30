@@ -11,7 +11,7 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
     * **Tópico de Suscripción (Entrada):** `DVL/LILY-GO/<ID>/COMANDOS` (ej. `DVL/LILY-GO/60000/COMANDOS`).
     * **Tópico de Publicación (Respuesta):** `DVL/LILY-GO/<ID>/RESPUESTA` (ej. `DVL/LILY-GO/60000/RESPUESTA`).
 3. **Tópicos de Telemetría y Alertas Inmediatas:**
-    * **Reporte de Eventos (Micro-PLC):** `DVL/LILY-GO/<ID>/EVENTOS` (`status: "event-triggered"`, `event_id`, `src`, `val`, `op`, `threshold`, `ton`, `action`).
+    * **Reporte de Eventos (Micro-PLC, `V10.00.00`):** `DVL/LILY-GO/<ID>/EVENTOS/EV<id>` (`EV0`..`EV19`, comodín `DVL/LILY-GO/+/EVENTOS/+`, `status`: `"event-triggered"` / `"event-cleared"`, `event_id`, `src`, `val`, `op`, `threshold`, `ton`, `action`).
     * **Progreso y Estado FOTA (`V09.01.00`):** `DVL/LILY-GO/<ID>/FOTA/STATUS` (`status`: `started`, `downloading` cada **5 %**, `rebooting`, `completed` post-reinicio y `error` con `error_code` / `message`).
 4. **Retransmisión a Satélites (Modo Gateway AP Bridge / Serial Bridge):**
     * Cuando el equipo opera como Hub Central (`DVL+EN_WIFI=2` o `DVL+EN_SERIAL=2`), se suscribe a los tópicos comodín `DVL/+/+/COMANDOS` y `DVL/+/+/FOTA`, encolando y entregando automáticamente los comandos dirigidos a los nodos satélites asociados.
@@ -23,7 +23,7 @@ Todos los comandos descriptos en este documento pueden ejecutarse de manera indi
 | Comando | Parámetros y Descripción Técnica | Ejemplo de Envío | Respuesta Esperada |
 |:---|:---|:---|:---|
 | `DVL+ID=<id>` | Define el identificador único del equipo en Flash NVM (normalizado en mayúsculas y sin espacios), actualiza el tópico raíz a `DVL/LILY-GO/<id>` y fuerza la reconexión al Broker MQTT. | `DVL+ID=60001` | `Rident_OK (TOPIC: DVL/LILY-GO/60001)` |
-| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V09.02.00` |
+| `DVL+VER` | Devuelve la versión de firmware compilada actualmente en ejecución. | `DVL+VER` | `VERSION=V10.00.00` |
 | `DVL+RESET` | Ejecuta un reinicio inmediato por software del microcontrolador ESP32 (`ESP.restart()`). | `DVL+RESET` | `>> Reiniciando dispositivo...` |
 | `DVL+STIME=<seg>` | Configura y persiste en Flash el intervalo periódico de publicación de telemetría de sensores (entero `> 0` segundos; por defecto de fábrica **`300 s`** desde `V09.00.00`). | `DVL+STIME=300` | `TIEMPO SETEADO OK` |
 | `DVL+QTIME` | Consulta el intervalo de publicación de telemetría configurado actualmente. | `DVL+QTIME` | `TIME=300` |
@@ -227,7 +227,7 @@ El timeout RX sigue en 200 ms (con vaciado previo de bytes residuales antes de t
 
 ## 9. Motor de Eventos Programable (Micro-PLC)
 
-El equipo dispone de un motor interno de **20 reglas determinísticas** (`EV0` a `EV19`, ampliado en `V09.00.00` con almacenamiento compacto binario en NVS y migración automática desde `V08.xx`), evaluadas cada 100 ms en segundo plano. Cada regla implementa un bloque de control tipo PLC con temporizador de confirmación continua (**TON - Timer On-Delay**), accionamiento de hardware y emisión inmediata de alertas MQTT en el subtópico `DVL/LILY-GO/<id>/EVENTOS`.
+El equipo dispone de un motor interno de **20 reglas determinísticas** (`EV0` a `EV19`, ampliado en `V09.00.00` con almacenamiento compacto binario en NVS y migración automática desde `V08.xx`), evaluadas cada 100 ms en segundo plano. Cada regla implementa un bloque de control tipo PLC con temporizador de confirmación continua (**TON - Timer On-Delay**), accionamiento de hardware y emisión inmediata de alertas MQTT en el subtópico jerárquico **`DVL/LILY-GO/<id>/EVENTOS/EV<n>`** (`V10.00.00`: `"event-triggered"` al disparar y `"event-cleared"` al volver a condición normal o al deshabilitar una regla disparada).
 
 ### Formato de Configuración (`DVL+SEVT`)
 ```text
@@ -266,7 +266,7 @@ DVL+SEVT=<id>,<en>,<fuente>,<operador>,<umbral>,<ton_seg>,<accion>,<modo>
 * **`<umbral>`:** Valor numérico de comparación (ej. `11.5`, `2.80`, `1`, `0`).
 * **`<ton_seg>`:** Temporizador TON en segundos (`0` a `86400`). Tiempo continuo que la condición debe cumplirse para validar el disparo (filtra transitorios y ruidos).
 * **`<accion>`:** Comportamiento ante el disparo:
-  * `MQTT`: Publicación exclusiva de alerta JSON en `DVL/LILY-GO/<id>/EVENTOS` (si no hay red, guarda en Flash SPIFFS).
+  * `MQTT`: Publicación exclusiva de alerta JSON en `DVL/LILY-GO/<id>/EVENTOS/EV<n>` (si no hay red, guarda en Flash SPIFFS). Al normalizarse (o deshabilitar una regla previamente disparada) emite `"status": "event-cleared"` en el mismo tópico.
   * `OUT:<pin>:HIGH`: Activa y enclava en nivel alto el pin GPIO especificado (ej. `OUT:15:HIGH`).
   * `OUT:<pin>:LOW`: Desactiva el pin GPIO especificado (ej. `OUT:15:LOW`).
   * `OUT:<pin>:PULSE:<seg>`: Emite un pulso activo temporizado en el pin indicado y lo apaga automáticamente al vencer (ej. `OUT:15:PULSE:30`).

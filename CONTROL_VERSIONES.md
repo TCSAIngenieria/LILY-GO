@@ -1,8 +1,8 @@
 # Control de Versiones de Firmware — IoT Lite (LILY-GO)
 
 > **Documento operativo para Producción y Soporte Técnico**  
-> **Versión vigente recomendada:** `V09.02.00`  
-> **Rango documentado:** `V01.03.01` → `V09.02.00`  
+> **Versión vigente recomendada:** `V10.00.00`  
+> **Rango documentado:** `V01.03.01` → `V10.00.00`  
 > **Plataforma hardware:** ESP32 / SIM7000G (TCSA Ingeniería — IoT Lite)
 
 Este documento resume las funcionalidades, comandos, cambios incompatibles (*breaking changes*), funciones eliminadas y errores críticos conocidos en cada versión del firmware **IoT Lite (LILY-GO)**. Se referencia exclusivamente por **número de versión de firmware** para evitar ambigüedades durante la fabricación, el soporte en campo y las actualizaciones OTA/USB.
@@ -19,7 +19,7 @@ El firmware adopta el esquema semántico `V<MAJOR>.<MINOR>.<PATCH>`:
 
 ### Cómo usar esta guía antes de actuar
 
-1. **Producción (equipos nuevos):** grabar siempre la versión vigente recomendada (**`V09.02.00`**) con la tabla de particiones personalizada (`partitions.csv` de `1.625 MB`).
+1. **Producción (equipos nuevos):** grabar siempre la versión vigente recomendada (**`V10.00.00`**) con la tabla de particiones personalizada (`partitions.csv` de `1.625 MB`).
 2. **Soporte (actualización en campo):** consultar la **Sección 2 (Incompatibilidades)** y la **Sección 4 (Checklist previo)** comparando la versión actual reportada en el JSON `keep-alive` (`"Version"`) frente a la versión destino.
 3. **Verificación de funciones:** usar la **Sección 3 (Matriz por versión mínima)** cuando un cliente solicite un comando o reporte específico.
 
@@ -31,6 +31,7 @@ Revisar obligatoriamente esta tabla antes de actualizar equipos desplegados o in
 
 | Versión | Tipo | Qué cambió o se eliminó | Impacto en Plataforma / Campo / NVS | Acción Requerida (Producción / Soporte) |
 | :--- | :--- | :--- | :--- | :--- |
+| **`V10.00.00`** | `BREAKING` | Tópico MQTT del Motor de Eventos migrado de `DVL/LILY-GO/<ID>/EVENTOS` a **`DVL/LILY-GO/<ID>/EVENTOS/EV<id>`** (`EV0..EV19`), y agregado estado **`"event-cleared"`** al normalizarse o deshabilitar una regla disparada. | Suscripciones fijas a `.../EVENTOS` dejarán de recibir alertas de reglas `EV0..EV19`. | Actualizar plataforma/broker a `DVL/LILY-GO/+/EVENTOS/+` (o `.../EVENTOS/EV<id>`) y manejar `"status": "event-cleared"`. |
 | **`V09.00.00`** | `ELIMINADO` | Eliminado definitivamente el campo JSON `"rawHex"` en todos los reportes BLE (reduce `82 B` por trama IP/TCP). | Plataformas o herramientas que almacenaban `"rawHex"` dejarán de recibirlo. | Confirmar en plataforma que no existe dependencia de `"rawHex"` antes de migrar. |
 | **`V09.00.00`** | `CAMBIO DEFAULTS` | Intervalo `DVL+STIME` por defecto de fábrica pasó de `60 s` a **`300 s`** (5 min). `mqtt.setKeepAlive()` subió de `30 s` a `120 s`. | Equipos nuevos (o con NVS limpia) publican sensores cada `5 min` salvo que se configure `DVL+STIME`. | Los equipos existentes conservan su `"time"` en NVS; si se requiere `60 s` en nuevos, enviar `DVL+STIME=60`. |
 | **`V08.00.00`** | `BREAKING` | Eliminados los campos JSON `"% bat"` y `"battery_valid"` en todos los reportes BLE. Se publica únicamente `"battery_mv"` (en mV). | Dashboards o parsers que lean `"% bat"` dejarán de recibir el valor. | Actualizar la plataforma para calcular el porcentaje de batería a partir de `"battery_mv"`. |
@@ -97,6 +98,7 @@ Revisar obligatoriamente esta tabla antes de actualizar equipos desplegados o in
 
 | Funcionalidad / Comando | Versión Mínima | Notas de Compatibilidad / Cambios Posteriores |
 | :--- | :--- | :--- |
+| Subtópicos jerárquicos `.../EVENTOS/EV<id>` (`EV0..EV19`) y estado `"event-cleared"` | **`V10.00.00`** | Evita sobreescritura de alarmas en servidor; emite `"event-cleared"` al normalizarse o deshabilitar una regla previamente disparada (sin repetir acciones físicas). |
 | Motor de Eventos ampliado a **20 reglas** (`EV0..EV19`), NVS binario compacto y `DVL+EVT_STATUS=<id / ini-fin>` | **`V09.00.00`** | Blob de `40 B` por regla (`putBytes`/`getBytes`), migración automática desde `EV0..EV3` legacy, caché BLE de `32` dispositivos y protección de límite MQTT (`2048 B`). |
 | `BLE_BAT` en milivoltios (`mV`) con protección `hasBat` | **`V08.00.00`** | Evita falsos disparos con `0.0f` ante tramas sin tensión (ej. `0x50`). Incompatible con reglas previas en `%`. |
 | Protección de actualización parcial `door`/`mov` desde tramas BLE auxiliares | **`V07.22.00`** | Tramas `0x40`/`0x70` ya no pisan con `0` los estados previos de puerta/movimiento. |
@@ -125,15 +127,15 @@ Revisar obligatoriamente esta tabla antes de actualizar equipos desplegados o in
 
 | Versión en Campo | Severidad | Síntoma / Problema Conocido | Versión Mínima que Corrige | Recomendación de Soporte |
 | :--- | :--- | :--- | :--- | :--- |
-| **`V07.18.00` / `V07.18.01`** | `CRÍTICO` | **1) WiFi sin Internet ("WiFi Zombie"):** si el router sigue encendido pero sin salida a Internet/MQTT, el equipo no conmuta al módem celular.<br>**2) Apagado tras GPS:** carrera de apagado/encendido del SIM7000G en `modemRestart()` que puede dejar el módem apagado.<br>**3) Watchdog `IDLE1`:** posibles reinicios por *task starvation* en `loop()`. | **`V08.01.00`** (WiFi→GPRS)<br>**`V07.19.04`** (módem)<br>**`V07.19.05`** (TWDT) | Actualizar la flota a **`V09.02.00`**. Si usa BLE, revisar antes compatibilidad `V08.00.00` (`battery_mv` / `BLE_BAT`) y `V09.00.00` (sin `rawHex`). |
-| **`V07.18.00` – `V07.18.01`** | `ALTA` | **Hora errónea en GSM:** el comando `+CCLK` puede devolver hora local en lugar de UTC, desplazando los *timestamps*. | **`V07.18.05`** | Actualizar a **`V09.02.00`** (incluye `ClockSync` UTC + TTL 8 h + backoff NTP). |
-| **`V07.20.00` – `V07.20.01`** | `CRÍTICO` | **Reinicio inmediato al habilitar BLE:** *panic* en Core 0 (`LoadProhibited` *use-after-free* en NimBLE). | **`V07.20.02`** | Actualizar a **`V09.02.00`**. No desplegar `V07.20.00` ni `V07.20.01` con BLE activo. |
-| **`V07.19.00` – `V07.19.05`** | `MEDIA` | Reportes offline `S0..S15` enviados al tópico incorrecto (en lugar de `/SERIAL`) y posibles reinicios falsos por `MQTT_TIMEOUT`. | **`V07.19.06`** | Actualizar a **`V09.02.00`**. |
-| **`V07.17.00`** | `MEDIA` | No detecta sensores BLE con nombre `"PaPeR"` (filtro restringido solo a `"DVL"`). | **`V07.17.01`** | Actualizar a **`V09.02.00`**. |
-| **`V07.23.00`** *(rama `Test-P`)* | `NO DESPLEGAR` | Versión intermedia de desarrollo con `setMaxResults(0)` / `stop()` concurrente, `BLE_BAT` aún en `%` vs `mV` y sin pausa BLE durante FOTA WiFi. | **`V08.00.00`** | **No instalar en clientes.** Consolidada y corregida desde **`V08.00.00`** (vigente **`V09.02.00`**). |
-| **`<= V09.00.00`** | `MEDIA` | **Falso error `"Espacio insuficiente en particion OTA"` tras FOTA fallida:** sesión `Update` quedaba abierta sin `Update.abort()` y `DVL+FOTA=` guardaba la URL aunque fallara, bloqueando reintentos por `.../FOTA`. | **`V09.01.00`** | Actualizar a **`V09.02.00`** (incluye además progreso FOTA por MQTT cada `5 %` y GNSS no bloqueante). |
+| **`V07.18.00` / `V07.18.01`** | `CRÍTICO` | **1) WiFi sin Internet ("WiFi Zombie"):** si el router sigue encendido pero sin salida a Internet/MQTT, el equipo no conmuta al módem celular.<br>**2) Apagado tras GPS:** carrera de apagado/encendido del SIM7000G en `modemRestart()` que puede dejar el módem apagado.<br>**3) Watchdog `IDLE1`:** posibles reinicios por *task starvation* en `loop()`. | **`V08.01.00`** (WiFi→GPRS)<br>**`V07.19.04`** (módem)<br>**`V07.19.05`** (TWDT) | Actualizar la flota a **`V10.00.00`**. Si usa BLE o `EVENTOS`, validar compatibilidad `V08.00.00` (`battery_mv` / `BLE_BAT`), `V09.00.00` (sin `rawHex`) y `V10.00.00` (`/EVENTOS/EV<id>`). |
+| **`V07.18.00` – `V07.18.01`** | `ALTA` | **Hora errónea en GSM:** el comando `+CCLK` puede devolver hora local en lugar de UTC, desplazando los *timestamps*. | **`V07.18.05`** | Actualizar a **`V10.00.00`** (incluye `ClockSync` UTC + TTL 8 h + backoff NTP). |
+| **`V07.20.00` – `V07.20.01`** | `CRÍTICO` | **Reinicio inmediato al habilitar BLE:** *panic* en Core 0 (`LoadProhibited` *use-after-free* en NimBLE). | **`V07.20.02`** | Actualizar a **`V10.00.00`**. No desplegar `V07.20.00` ni `V07.20.01` con BLE activo. |
+| **`V07.19.00` – `V07.19.05`** | `MEDIA` | Reportes offline `S0..S15` enviados al tópico incorrecto (en lugar de `/SERIAL`) y posibles reinicios falsos por `MQTT_TIMEOUT`. | **`V07.19.06`** | Actualizar a **`V10.00.00`**. |
+| **`V07.17.00`** | `MEDIA` | No detecta sensores BLE con nombre `"PaPeR"` (filtro restringido solo a `"DVL"`). | **`V07.17.01`** | Actualizar a **`V10.00.00`**. |
+| **`V07.23.00`** *(rama `Test-P`)* | `NO DESPLEGAR` | Versión intermedia de desarrollo con `setMaxResults(0)` / `stop()` concurrente, `BLE_BAT` aún en `%` vs `mV` y sin pausa BLE durante FOTA WiFi. | **`V08.00.00`** | **No instalar en clientes.** Consolidada y corregida desde **`V08.00.00`** (vigente **`V10.00.00`**). |
+| **`<= V09.00.00`** | `MEDIA` | **Falso error `"Espacio insuficiente en particion OTA"` tras FOTA fallida:** sesión `Update` quedaba abierta sin `Update.abort()` y `DVL+FOTA=` guardaba la URL aunque fallara, bloqueando reintentos por `.../FOTA`. | **`V09.01.00`** | Actualizar a **`V10.00.00`** (incluye además progreso FOTA por MQTT cada `5 %`, GNSS no bloqueante y `/EVENTOS/EV<id>`). |
 
-### Checklist previo a actualizar un equipo antiguo a `V09.02.00`
+### Checklist previo a actualizar un equipo antiguo a `V10.00.00`
 
 1. **Si proviene de `< V04.01.01`:** flashear físicamente por USB con `partitions.csv` (`1.625 MB`). **No intentar FOTA directa** sobre la tabla antigua de `1.25 MB`.
 2. **Si utiliza sensores BLE:** confirmar que la plataforma interprete `"battery_mv"` (sin `"% bat"`), **no dependa de `"rawHex"`** (eliminado en `V09.00.00`) y, para H4 Pro, soporte los subtópicos `/BLE/<MAC>/INFO`, `/IBEACON`, `/ACCEL` y `/TH`.
@@ -142,6 +144,7 @@ Revisar obligatoriamente esta tabla antes de actualizar equipos desplegados o in
 5. **Si proviene de `V07.19.00`–`V07.19.11`:** recordar que `DVL+SENVIO_MODBUS` y `DVL+QENVIO_MODBUS` ya no existen desde `V07.19.15`.
 6. **Si requiere WiFi por defecto en campo:** cargar las credenciales tras el flasheo con `DVL+SWIFI=<ssid>,<password>` o portal AP (desde `V07.21.00` el FW no trae SSID precargado).
 7. **Si es equipo nuevo y requiere reporte cada `60 s`:** recordar que desde `V09.00.00` el default de fábrica de `DVL+STIME` es **`300 s`** (equipos actualizados conservan su valor guardado en NVS).
+8. **Si utiliza alertas del Motor de Eventos:** suscribir la plataforma a **`DVL/LILY-GO/+/EVENTOS/+`** (desde `V10.00.00` publica en `.../EVENTOS/EV<id>`) y procesar el nuevo estado **`"event-cleared"`**.
 
 ---
 
@@ -149,11 +152,17 @@ Revisar obligatoriamente esta tabla antes de actualizar equipos desplegados o in
 
 Ordenado de la versión más reciente (**vigente**) hacia las versiones fundacionales.
 
-### Serie `V09.xx` — Optimización Celular y Micro-PLC Extendido
+### Serie `V10.xx` — Subtópicos Jerárquicos de Eventos y Normalización
 
 | Versión | Resumen Técnico |
 | :--- | :--- |
-| **`V09.02.00`** *(Vigente)* | **GNSS no bloqueante, multi-constelación y reintento automático.** Reemplaza el `while` bloqueante de `60 s` por máquina de estados a `1 Hz` (`GNSS.cpp`), permitiendo operar WiFi/MQTT, BLE, `MotorEventos` y Serial en paralelo. Habilita GPS+GLONASS+BeiDou (`AT+CGNSMOD=1,1,1,0`), valida rango/calidad (`HDOP <= 5.0` o `usat >= 4`, guardando mejor candidato), agrega `DVL+EN_GPS=2` (solo sin coordenadas válidas), `DVL+SGPS_TIME=<30..180>[,<0 / 300..604800>]`, `DVL+QGPS_TIME`, `DVL+GPS_FIX`, `DVL+QGPS` y validación de rango en `DVL+SLAT`/`SLONG` (origen `MANUAL`). En reintentos sobre celular pausa GPRS/MQTT, guarda todos los reportes en Flash SPIFFS (corrige `"topic"` en `/EVENTOS`) y vacía la cola al reconectar. |
+| **`V10.00.00`** *(Vigente / MAJOR)* | **Subtópicos MQTT por regla en Motor de Eventos y estado `"event-cleared"`.** `BREAKING`: migra las alertas de `DVL/LILY-GO/<ID>/EVENTOS` a **`DVL/LILY-GO/<ID>/EVENTOS/EV<id>`** (`EV0..EV19`, comodín `DVL/LILY-GO/+/EVENTOS/+`), evitando sobreescritura de alarmas en el broker/servidor y preservando `doc["topic"]` para drenaje desde Flash SPIFFS. Emite **`"status": "event-cleared"`** en el mismo tópico cuando una regla previamente disparada vuelve a condición normal o se deshabilita (`DVL+SEVT=<id>,0` o sintaxis completa con `en=0`), limpiando su estado dinámico en RAM sin repetir acciones físicas. |
+
+### Serie `V09.xx` — Optimización Celular, FOTA y GNSS No Bloqueante
+
+| Versión | Resumen Técnico |
+| :--- | :--- |
+| **`V09.02.00`** | **GNSS no bloqueante, multi-constelación y reintento automático.** Reemplaza el `while` bloqueante de `60 s` por máquina de estados a `1 Hz` (`GNSS.cpp`), permitiendo operar WiFi/MQTT, BLE, `MotorEventos` y Serial en paralelo. Habilita GPS+GLONASS+BeiDou (`AT+CGNSMOD=1,1,1,0`), valida rango/calidad (`HDOP <= 5.0` o `usat >= 4`, guardando mejor candidato), agrega `DVL+EN_GPS=2` (solo sin coordenadas válidas), `DVL+SGPS_TIME=<30..180>[,<0 / 300..604800>]`, `DVL+QGPS_TIME`, `DVL+GPS_FIX`, `DVL+QGPS` y validación de rango en `DVL+SLAT`/`SLONG` (origen `MANUAL`). En reintentos sobre celular pausa GPRS/MQTT, guarda todos los reportes en Flash SPIFFS (corrige `"topic"` en `/EVENTOS`) y vacía la cola al reconectar. |
 | **`V09.01.00`** | **Progreso y estado FOTA por MQTT + corrección de sesión `Update`.** Publica `started`, `downloading` cada `5 %`, `rebooting`, `completed` post-reinicio y `error` (con `error_code`/`message`) en `DVL/LILY-GO/<ID>/FOTA/STATUS`. Desacopla la ejecución de `mqttCallback()` mediante `requestUpdate()`/`processPending()` en `loop()`, usa `mux=1` en SIM7000G para no tumbar MQTT (`mux=0`), valida `HTTP 200`, reemplaza `Update.end(false)` por `Update.abort()` en todas las ramas de error (con defensa preventiva `if (Update.isRunning()) Update.abort()`), informa el error real de `Update.errorString()` y persiste `"fota/url"` en NVS únicamente tras `Update.end(true)` exitoso. |
 | **`V09.00.00`** *(MAJOR)* | **Optimización de consumo celular + Motor de Eventos de 20 reglas.** `BREAKING` / `ELIMINADO`: quita definitivamente `"rawHex"` del JSON BLE y cambia el default de fábrica de `DVL+STIME` de `60 s` a `300 s` (preservando NVS existente). Sube `mqtt.setKeepAlive()` de `30 s` a `120 s` y agrega backoff progresivo NTP en `ClockSync` (`60 s` → `5 min` → `15 min` → `60 min`, o `60 min` desde el 2.º fallo con hora RED/GPS vigente). Amplía `MotorEventos` de `4` a `20` reglas (`EV0..EV19`) y caché BLE a `32` dispositivos sin tocar `partitions.csv`, usando persistencia binaria compacta NVS (`40 B`/regla, migración automática desde `e_0_*..e_3_*` legacy) y `DVL+EVT_STATUS` compacto/paginado (`=<id>` o `=<ini>-<fin>`, seguro para `2048 B`). |
 

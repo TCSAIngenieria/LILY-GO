@@ -302,6 +302,7 @@ static void resetEventRuleRuntime(EventRule &r) {
   r.lastFiredTime      = 0;
   r.pulseStartTime     = 0;
   r.pulseActive        = false;
+  r.lastVal            = 0.0f;
 }
 
 static void packEventRule(const EventRule &r, EventRuleStorageV1 &out) {
@@ -825,12 +826,13 @@ static bool evaluarCondicion(float valor, EventOperator op, float umbral) {
   }
 }
 
-static void emitirReporteEventoMQTT(int id, float valActual) {
-  String topicEvt = topic1 + "/EVENTOS";
+static void emitirReporteEventoMQTT(int id, float valActual, const char *status = "event-triggered") {
+  String topicEvt = topic1 + "/EVENTOS/EV" + String(id);
+  topicEvt.toUpperCase();
   StaticJsonDocument<448> doc;
   doc["topic"]     = topicEvt;
   doc["ident"]     = ident;
-  doc["status"]    = "event-triggered";
+  doc["status"]    = status;
   doc["event_id"]  = id;
   doc["date"]      = printCurrentTime();
   doc["src"]       = eventSourceToString(eventRules[id].source, eventRules[id].bleMac);
@@ -846,7 +848,7 @@ static void emitirReporteEventoMQTT(int id, float valActual) {
   char payload[448];
   serializeJson(doc, payload, sizeof(payload));
 
-  DVL_PRINTF("[EVENTOS] Disparo Regla EV%d -> Publicando en %s: %s\n", id, topicEvt.c_str(), payload);
+  DVL_PRINTF("[EVENTOS] Regla EV%d (%s) -> Publicando en %s: %s\n", id, status, topicEvt.c_str(), payload);
 
   if (mqtt.connected()) {
     publish_mqtt_json(topicEvt, String(payload));
@@ -923,6 +925,7 @@ void procesarMotorEventos(float vPrin, float vBack, float adc0, float adc1) {
     }
 
     float valActual = obtenerValorFuente(r.source, vPrin, vBack, adc0, adc1, r.bleMac);
+    r.lastVal = valActual;
     bool cumple = evaluarCondicion(valActual, r.op, r.threshold);
 
     if (cumple) {
@@ -955,7 +958,10 @@ void procesarMotorEventos(float vPrin, float vBack, float adc0, float adc1) {
         }
       }
     } else {
-      // Condición falsa: volver a reposo y resetear TON
+      // Condición falsa: notificar normalización si la alarma había disparado
+      if (r.eventFired) {
+        emitirReporteEventoMQTT(i, valActual, "event-cleared");
+      }
       r.conditionMet = false;
       r.conditionStartTime = 0;
       r.eventFired = false; // Rearmar ONESHOT para cuando vuelva a ocurrir
@@ -973,7 +979,11 @@ bool configurarEvento(int id, const String &paramStr, String &err) {
   String s = paramStr;
   s.trim();
   if (s == "0") {
+    if (eventRules[id].enabled && eventRules[id].eventFired) {
+      emitirReporteEventoMQTT(id, eventRules[id].lastVal, "event-cleared");
+    }
     eventRules[id].enabled = false;
+    resetEventRuleRuntime(eventRules[id]);
     guardarEventoNVS(id);
     return true;
   }
@@ -1084,6 +1094,11 @@ bool configurarEvento(int id, const String &paramStr, String &err) {
     return false;
   }
 
+  // Si se deshabilita mediante sintaxis completa mientras la alarma estaba disparada, notificar cleared
+  if (!en && eventRules[id].enabled && eventRules[id].eventFired) {
+    emitirReporteEventoMQTT(id, eventRules[id].lastVal, "event-cleared");
+  }
+
   // Asignar y persistir
   eventRules[id].enabled      = en;
   eventRules[id].source       = src;
@@ -1101,10 +1116,7 @@ bool configurarEvento(int id, const String &paramStr, String &err) {
   eventRules[id].repeatSeconds= repSec;
 
   // Resetear estados dinámicos
-  eventRules[id].conditionStartTime = 0;
-  eventRules[id].conditionMet       = false;
-  eventRules[id].eventFired         = false;
-  eventRules[id].pulseActive        = false;
+  resetEventRuleRuntime(eventRules[id]);
 
   if (outPin > 0) {
     pinMode(outPin, OUTPUT);
